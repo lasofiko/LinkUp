@@ -17,6 +17,19 @@ const (
 
 type requestIDKey struct{}
 
+type currentUserIDKey struct{}
+
+// WithCurrentUserID is the handoff from identity middleware to all handlers.
+func WithCurrentUserID(ctx context.Context, userID int) context.Context {
+	return context.WithValue(ctx, currentUserIDKey{}, userID)
+}
+
+// CurrentUserID returns the actor validated by IdentityMiddleware.
+func CurrentUserID(ctx context.Context) (int, bool) {
+	id, ok := ctx.Value(currentUserIDKey{}).(int)
+	return id, ok && id > 0
+}
+
 func RequestIDFromContext(ctx context.Context) string {
 	id, _ := ctx.Value(requestIDKey{}).(string)
 	return id

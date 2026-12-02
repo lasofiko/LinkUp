@@ -51,27 +51,12 @@ func profileRequestIDs(r *http.Request) (actorID, userID int, ok bool) {
 	if r.URL.RawQuery != "" {
 		return 0, 0, false
 	}
-	actorID, ok = r.Context().Value(currentUserIDKey{}).(int)
-	if !ok || actorID <= 0 {
+	actorID, ok = CurrentUserID(r.Context())
+	if !ok {
 		return 0, 0, false
 	}
 	userID, ok = positiveID(r.PathValue("userID"))
 	return actorID, userID, ok
-}
-
-func writeProfileError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, domain.ErrProfileForbidden):
-		writeError(w, http.StatusForbidden, "forbidden", "cannot edit another user's profile")
-	case errors.Is(err, domain.ErrProfileNotFound), errors.Is(err, domain.ErrUserNotFound):
-		writeError(w, http.StatusNotFound, "not_found", "profile not found")
-	case errors.Is(err, domain.ErrVersionConflict):
-		writeError(w, http.StatusConflict, "version_conflict", "profile has a newer version")
-	case errors.Is(err, domain.ErrInvalidProfileEdit):
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid profile edit")
-	default:
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal error")
-	}
 }
 
 func GetProfileHandler(service ProfileService) http.Handler {
@@ -83,7 +68,7 @@ func GetProfileHandler(service ProfileService) http.Handler {
 		}
 		profile, err := service.GetProfile(r.Context(), userID)
 		if err != nil {
-			writeProfileError(w, err)
+			writeHandlerError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, profileResponse(profile))
@@ -99,7 +84,7 @@ func UpdateProfileHandler(service ProfileService) http.Handler {
 		}
 
 		if actorID != userID {
-			writeError(w, http.StatusForbidden, "forbidden", "cannot edit another user's profile")
+			writeHandlerError(w, domain.ErrProfileForbidden)
 			return
 		}
 
@@ -132,7 +117,7 @@ func UpdateProfileHandler(service ProfileService) http.Handler {
 			Interests:       input.Interests,
 		})
 		if err != nil {
-			writeProfileError(w, err)
+			writeHandlerError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, profileResponse(profile))

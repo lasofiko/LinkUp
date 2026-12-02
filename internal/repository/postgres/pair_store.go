@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -19,20 +20,21 @@ var ErrStateWithoutPair = errors.New("state has no pair")
 //
 // Каждая команда над парой (лайк, отзыв лайка, блокировка) выполняется
 // в одной транзакции, которая первым действием берёт транзакционную
-// advisory-блокировку pg_advisory_xact_lock(first_user_id, second_user_id)
-// по каноническому ключу пары. Блокировка снимается при COMMIT/ROLLBACK,
+// advisory-блокировку pg_advisory_xact_lock по хешу канонической пары BIGINT.
+// Блокировка снимается при COMMIT/ROLLBACK,
 // поэтому команды над одной парой сериализуются. Порядок захвата всегда
 // одинаковый и вторая блокировка пары в транзакции не берётся, поэтому
-// deadlock исключён по построению.
+// циклический захват блокировок пары исключён.
 type PairStore struct {
-	pool *pgxpool.Pool
+	db pairDB
 }
 
 func NewPairStore(pool *pgxpool.Pool) *PairStore {
-	return &PairStore{pool: pool}
+	return &PairStore{db: pool}
 }
 
 var _ interaction.Store = (*PairStore)(nil)
+var _ interaction.ContextReader = (*PairStore)(nil)
 
 // querier покрывает и пул, и транзакцию, чтобы чтение состояния пары
 // работало одинаково внутри и вне транзакции.
@@ -41,8 +43,25 @@ type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// A pool in production; a dedicated connection in concurrency tests.
+type pairDB interface {
+	querier
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// Use the bigint overload: user IDs in the schema are BIGINT, not INTEGER.
+// A hash collision can only serialize unrelated pairs, not mix their data.
+const pairLockSQL = `SELECT pg_advisory_xact_lock(hashtextextended($1::bigint::text || ':' || $2::bigint::text, 0))`
+
 func (s *PairStore) Load(pair interaction.Pair) (interaction.State, bool, error) {
-	return loadState(context.Background(), s.pool, pair)
+	return s.LoadContext(context.Background(), pair)
+}
+
+func (s *PairStore) LoadContext(ctx context.Context, pair interaction.Pair) (interaction.State, bool, error) {
+	if err := interaction.ValidatePair(pair); err != nil {
+		return interaction.State{}, false, err
+	}
+	return loadState(ctx, s.db, pair)
 }
 
 func loadState(ctx context.Context, q querier, pair interaction.Pair) (interaction.State, bool, error) {
@@ -77,6 +96,12 @@ func (s *PairStore) Save(state interaction.State) error {
 	}
 	ctx := context.Background()
 	return s.withPairLock(ctx, state.Pair, func(tx pgx.Tx, prev interaction.State) error {
+		if err := interaction.ValidateUpdate(state.Pair, prev, state); err != nil {
+			return err
+		}
+		if prev == state {
+			return nil
+		}
 		return persistState(ctx, tx, prev, state)
 	})
 }
@@ -97,6 +122,9 @@ func (s *PairStore) Update(
 			return err
 		}
 		if changed {
+			if err := interaction.ValidateUpdate(pair, prev, next); err != nil {
+				return err
+			}
 			if err := persistState(ctx, tx, prev, next); err != nil {
 				return err
 			}
@@ -114,19 +142,14 @@ func (s *PairStore) Update(
 // match — контракт usecase.BlockStore. Повтор — no-op.
 func (s *PairStore) Block(ctx context.Context, pair interaction.Pair) (interaction.State, error) {
 	return s.Update(ctx, pair, func(state interaction.State) (interaction.State, bool, error) {
-		if state.Blocked {
-			return state, false, nil
-		}
-		state.Pair = pair
-		state.Blocked = true
-		return state, true, nil
+		return interaction.ApplyBlock(state, pair)
 	})
 }
 
 // MatchStatus читает состояние match пары: существует ли строка и активна ли.
 // Нужен для проверки транзакционной связки «реакция + match» в тестах.
 func (s *PairStore) MatchStatus(ctx context.Context, pair interaction.Pair) (active bool, found bool, err error) {
-	err = s.pool.QueryRow(ctx, `
+	err = s.db.QueryRow(ctx, `
 		SELECT is_active FROM matches
 		WHERE first_user_id = $1 AND second_user_id = $2`,
 		int64(pair.FirstUserID), int64(pair.SecondUserID)).Scan(&active)
@@ -143,15 +166,23 @@ func (s *PairStore) MatchStatus(ctx context.Context, pair interaction.Pair) (act
 // и читает текущее состояние. fn выполняется под блокировкой; её ошибка
 // или ошибка COMMIT откатывает все изменения.
 func (s *PairStore) withPairLock(ctx context.Context, pair interaction.Pair, fn func(tx pgx.Tx, prev interaction.State) error) error {
-	tx, err := s.pool.Begin(ctx)
+	if err := interaction.ValidatePair(pair); err != nil {
+		return err
+	}
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	// После Commit Rollback возвращает pgx.ErrTxClosed — это ожидаемо.
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() {
+		// The request context may already be canceled; still release DB resources.
+		rollbackCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(rollbackCtx)
+	}()
 
 	if _, err := tx.Exec(ctx,
-		"SELECT pg_advisory_xact_lock($1, $2)",
+		pairLockSQL,
 		int64(pair.FirstUserID), int64(pair.SecondUserID)); err != nil {
 		return fmt.Errorf("lock pair %v: %w", pair, err)
 	}

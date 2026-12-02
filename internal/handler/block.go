@@ -1,6 +1,10 @@
 package handler
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/lasofiko/LinkUp/internal/interaction"
+)
 
 // BlockHandler blocks a pair using the same user identity as the like handler.
 func BlockHandler(blocks Blocks) http.Handler {
@@ -11,7 +15,7 @@ func BlockHandler(blocks Blocks) http.Handler {
 			return
 		}
 		if actorID == targetID {
-			writeError(w, http.StatusConflict, "invalid_transition", "cannot block yourself")
+			writeHandlerError(w, interaction.ErrSameUser)
 			return
 		}
 		state, err := blocks.Block(r.Context(), actorID, targetID)
@@ -19,6 +23,6 @@ func BlockHandler(blocks Blocks) http.Handler {
 			writeHandlerError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, BlockResponse{TargetID: targetID, Blocked: state.Blocked, Mutual: state.IsMutual()})
+		writeJSON(w, http.StatusOK, pairDTO(actorID, targetID, state))
 	})
 }

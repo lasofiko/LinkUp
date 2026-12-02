@@ -3,7 +3,7 @@
 `DELETE /v1/me/likes/{targetID}` отзывает лайк актора из `X-Demo-User`.
 Положительные ID обязательны, тело и query пусты. Неизвестный участник —
 404 `not_found`, неверный ввод — 400 `invalid_request`, отзыв лайка у себя —
-409 `invalid_transition`. Успех: `200 {"target_id":2,"liked":false,"liked_by":true,"mutual":false}`.
+409 `invalid_transition`. Успех: `200 {"target_id":2,"liked":false,"liked_by":true,"mutual":false,"blocked":false,"match_id":null}`.
 
 Зафиксированное поведение:
 
@@ -21,10 +21,12 @@
 отзыв `UnlikeService`) идут через один протокол — `PairCommander.Update`
 по канонической `interaction.Pair` (first < second). PostgreSQL-реализация
 (`internal/repository/postgres.PairStore`) выполняет каждую команду в одной
-транзакции, первым действием беря `pg_advisory_xact_lock(first, second)`.
+транзакции, первым действием беря `pg_advisory_xact_lock` с BIGINT-ключом,
+вычисленным из канонической пары через `hashtextextended`. Это поддерживает
+полный диапазон BIGINT идентификаторов; все команды используют один ключ.
 Блокировка снимается при COMMIT/ROLLBACK, порядок захвата всегда одинаковый,
 вторая блокировка в транзакции не берётся — поэтому команды над одной парой
-сериализуются, а deadlock исключён по построению.
+сериализуются без циклического захвата блокировок пар.
 
 ## Транзакция отзыва
 
@@ -60,7 +62,8 @@ make db-reset-test    # пересоздать ТОЛЬКО тестовую Б�
 
 Конфигурация: `LINKUP_STORE` (`memory`|`postgres`, по умолчанию `memory`),
 `DATABASE_URL`, `MIGRATIONS_DIR` (по умолчанию `migrations`),
-`LINKUP_TEST_DATABASE_URL` для тестов. Миграции применяются сервером и
+`LINKUP_TEST_DATABASE_URL` для тестов (имя БД должно оканчиваться на `_test`;
+при явной настройке недоступность БД приводит к ошибке теста). Миграции применяются сервером и
 тестами автоматически; учёт — таблица `schema_migrations`, пустые файлы
 пропускаются до их наполнения. Пул соединений один на процесс и закрывается
 при graceful shutdown после остановки HTTP-сервера.

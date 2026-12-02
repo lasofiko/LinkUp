@@ -1,10 +1,15 @@
 package interaction
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
 var (
-	ErrSameUser  = errors.New("interaction requires two different users")
-	ErrStatePair = errors.New("state belongs to another pair")
+	ErrSameUser    = errors.New("interaction requires two different users")
+	ErrStatePair   = errors.New("state belongs to another pair")
+	ErrInvalidPair = errors.New("invalid canonical pair")
+	ErrPairBlocked = errors.New("pair is blocked")
 )
 
 // Pair is a canonical, unordered identity for one interaction between two users.
@@ -50,6 +55,43 @@ func (s State) IsMutual() bool {
 // Reader is the only dependency needed by candidate filtering (contract B).
 type Reader interface {
 	Load(pair Pair) (State, bool, error)
+}
+
+// ContextReader extends the LR2 contract without breaking legacy stores.
+type ContextReader interface {
+	LoadContext(ctx context.Context, pair Pair) (State, bool, error)
+}
+
+func ReadState(ctx context.Context, reader Reader, pair Pair) (State, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return State{}, false, err
+	}
+	if contextual, ok := reader.(ContextReader); ok {
+		return contextual.LoadContext(ctx, pair)
+	}
+	return reader.Load(pair)
+}
+
+// ValidatePair protects storage boundaries without changing the LR2 NewPair contract.
+func ValidatePair(pair Pair) error {
+	if pair.FirstUserID <= 0 || pair.FirstUserID >= pair.SecondUserID {
+		return ErrInvalidPair
+	}
+	return nil
+}
+
+// ValidateUpdate prevents a stale write from undoing a committed block.
+func ValidateUpdate(pair Pair, previous, next State) error {
+	if err := ValidatePair(pair); err != nil {
+		return err
+	}
+	if next.Pair != pair || (previous.Pair != (Pair{}) && previous.Pair != pair) {
+		return ErrStatePair
+	}
+	if previous.Blocked && previous != next {
+		return ErrPairBlocked
+	}
+	return nil
 }
 
 // Store is the dependency used by the reaction command (contract C).

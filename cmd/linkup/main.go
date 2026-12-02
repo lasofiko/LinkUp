@@ -156,10 +156,11 @@ var demoProfiles = []domain.Profile{
 }
 
 // pairCommands — полный набор операций хранилища пар, нужный серверу:
-// чтение/запись состояния (interaction.Store) и команда блокировки.
+// чтение/запись состояния, атомарный Update и команда блокировки.
 // Его реализуют и memory.PairStore, и postgres.PairStore.
 type pairCommands interface {
 	interaction.Store
+	usecase.PairCommander
 	usecase.BlockStore
 }
 

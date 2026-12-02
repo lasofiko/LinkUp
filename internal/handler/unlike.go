@@ -1,6 +1,10 @@
 package handler
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/lasofiko/LinkUp/internal/interaction"
+)
 
 // UnlikeHandler revokes the caller's own like through the same pair
 // protection protocol as the like handler. The other side's reaction
@@ -18,7 +22,7 @@ func UnlikeHandler(unlikes Unlikes) http.Handler {
 			return
 		}
 		if userID == targetID {
-			writeError(w, http.StatusConflict, "invalid_transition", "cannot interact with yourself")
+			writeHandlerError(w, interaction.ErrSameUser)
 			return
 		}
 		state, err := unlikes.Unlike(r.Context(), userID, targetID)

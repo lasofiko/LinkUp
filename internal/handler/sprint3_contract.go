@@ -27,11 +27,8 @@ type Unlikes interface {
 	Unlike(ctx context.Context, actorID, targetID int) (interaction.State, error)
 }
 
-type BlockResponse struct {
-	TargetID int  `json:"target_id"`
-	Blocked  bool `json:"blocked"`
-	Mutual   bool `json:"mutual"`
-}
+// BlockResponse is kept as a compatibility alias. All pair routes use PairResponse.
+type BlockResponse = PairResponse
 
 type DiscoveryItem struct {
 	UserID    int      `json:"user_id"`
@@ -46,10 +43,12 @@ type DiscoveryResponse struct {
 }
 
 type PairResponse struct {
-	TargetID int  `json:"target_id"`
-	Liked    bool `json:"liked"`
-	LikedBy  bool `json:"liked_by"`
-	Mutual   bool `json:"mutual"`
+	TargetID int     `json:"target_id"`
+	Liked    bool    `json:"liked"`
+	LikedBy  bool    `json:"liked_by"`
+	Mutual   bool    `json:"mutual"`
+	Blocked  bool    `json:"blocked"`
+	MatchID  *string `json:"match_id"`
 }
 
 type ErrorResponse struct {
