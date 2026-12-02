@@ -23,6 +23,10 @@ type Blocks interface {
 	Block(ctx context.Context, actorID, targetID int) (interaction.State, error)
 }
 
+type Unlikes interface {
+	Unlike(ctx context.Context, actorID, targetID int) (interaction.State, error)
+}
+
 type BlockResponse struct {
 	TargetID int  `json:"target_id"`
 	Blocked  bool `json:"blocked"`
