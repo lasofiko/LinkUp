@@ -25,6 +25,7 @@ type Config struct {
 	ProfileBaseURL string
 	ProfileTimeout time.Duration
 	ProfileMaxBody int64
+	Store          StoreConfig
 }
 
 func Load() (Config, error) {
@@ -58,6 +59,11 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	store, err := loadStore()
+	if err != nil {
+		return Config{}, err
+	}
+
 	return Config{
 		LinkUp:         linkUp,
 		ProfileAPI:     profileAPI,
@@ -65,6 +71,7 @@ func Load() (Config, error) {
 		ProfileBaseURL: baseURL,
 		ProfileTimeout: profileTimeout,
 		ProfileMaxBody: profileMaxBody,
+		Store:          store,
 	}, nil
 }
 
