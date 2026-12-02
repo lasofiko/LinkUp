@@ -1,0 +1,327 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/lasofiko/LinkUp/internal/domain"
+	"github.com/lasofiko/LinkUp/internal/interaction"
+	"github.com/lasofiko/LinkUp/internal/repository/memory"
+	"github.com/lasofiko/LinkUp/internal/usecase"
+)
+
+type pgFixture struct {
+	pool    *pgxpool.Pool
+	store   *PairStore
+	react   *usecase.ReactService
+	unlikes *usecase.UnlikeService
+	blocks  *usecase.BlockService
+	pair    interaction.Pair
+}
+
+// newPGFixture поднимает реальный стек команды: сервисы usecase поверх
+// PostgreSQL-хранилища пар; пользователи и профили — memory-фикстуры,
+// как в unit-тестах команды. PG-пользователи создаются с теми же id,
+// потому что таблица users — якорь внешних ключей.
+func newPGFixture(t *testing.T, ids ...int) pgFixture {
+	t.Helper()
+	pool := testPool(t)
+
+	users := memory.NewUserRepository()
+	profiles := make([]domain.Profile, 0, len(ids))
+	for _, id := range ids {
+		if err := users.Create(domain.User{ID: id, Name: fmt.Sprintf("user%d", id)}); err != nil {
+			t.Fatalf("memory user %d: %v", id, err)
+		}
+		createUser(t, pool, id, fmt.Sprintf("user%d", id))
+		profiles = append(profiles, domain.Profile{UserID: id, Available: true})
+	}
+
+	store := NewPairStore(pool)
+	profileStore := memory.NewProfiles(profiles)
+	pair, err := interaction.NewPair(ids[0], ids[1])
+	if err != nil {
+		t.Fatalf("pair: %v", err)
+	}
+	return pgFixture{
+		pool:    pool,
+		store:   store,
+		react:   usecase.NewReactService(users, profileStore, store),
+		unlikes: usecase.NewUnlikeService(users, store),
+		blocks:  usecase.NewBlockService(users, store),
+		pair:    pair,
+	}
+}
+
+func (f pgFixture) mustReact(t *testing.T, from, to int) {
+	t.Helper()
+	if _, err := f.react.React(context.Background(), from, to); err != nil {
+		t.Fatalf("react %d->%d: %v", from, to, err)
+	}
+}
+
+func (f pgFixture) mustLoad(t *testing.T) interaction.State {
+	t.Helper()
+	state, found, err := f.store.Load(f.pair)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if !found {
+		return interaction.State{}
+	}
+	return state
+}
+
+// Отзыв одиночного лайка: реакция удаляется, match не существовал и не появляется.
+func TestPGUnlikeSingleLike(t *testing.T) {
+	f := newPGFixture(t, 1, 2)
+	ctx := context.Background()
+
+	f.mustReact(t, 1, 2)
+
+	state, err := f.unlikes.Unlike(ctx, 1, 2)
+	if err != nil {
+		t.Fatalf("unlike: %v", err)
+	}
+	if state.HasLike(1, 2) || state.HasLike(2, 1) || state.IsMutual() {
+		t.Fatalf("unexpected state: %+v", state)
+	}
+
+	if got := f.mustLoad(t); got != (interaction.State{}) {
+		t.Fatalf("store must be empty, got %+v", got)
+	}
+	if _, found, err := f.store.MatchStatus(ctx, f.pair); err != nil || found {
+		t.Fatalf("match must not exist: found=%v err=%v", found, err)
+	}
+}
+
+// Отзыв лайка из взаимной пары: своя реакция удаляется, реакция второй
+// стороны сохраняется, match деактивируется той же транзакцией.
+func TestPGUnlikeFromMutualPair(t *testing.T) {
+	f := newPGFixture(t, 1, 2)
+	ctx := context.Background()
+
+	f.mustReact(t, 1, 2)
+	f.mustReact(t, 2, 1)
+	if active, found, err := f.store.MatchStatus(ctx, f.pair); err != nil || !found || !active {
+		t.Fatalf("match must be active: active=%v found=%v err=%v", active, found, err)
+	}
+
+	if _, err := f.unlikes.Unlike(ctx, 1, 2); err != nil {
+		t.Fatalf("unlike: %v", err)
+	}
+
+	got := f.mustLoad(t)
+	if got.HasLike(1, 2) {
+		t.Fatalf("own like must be revoked: %+v", got)
+	}
+	if !got.HasLike(2, 1) {
+		t.Fatalf("other side reaction must be preserved: %+v", got)
+	}
+	if got.IsMutual() {
+		t.Fatalf("pair must stop being mutual: %+v", got)
+	}
+	if active, found, err := f.store.MatchStatus(ctx, f.pair); err != nil || !found || active {
+		t.Fatalf("match must exist and be inactive: active=%v found=%v err=%v", active, found, err)
+	}
+}
+
+// Повтор отзыва и отзыв при отсутствии реакции — успешный no-op.
+func TestPGUnlikeRepeatAndMissingReaction(t *testing.T) {
+	f := newPGFixture(t, 1, 2)
+	ctx := context.Background()
+
+	if _, err := f.unlikes.Unlike(ctx, 1, 2); err != nil {
+		t.Fatalf("unlike without reaction must be a noop: %v", err)
+	}
+	if got := f.mustLoad(t); got != (interaction.State{}) {
+		t.Fatalf("noop changed state: %+v", got)
+	}
+
+	f.mustReact(t, 1, 2)
+	f.mustReact(t, 2, 1)
+
+	for i := 1; i <= 3; i++ {
+		if _, err := f.unlikes.Unlike(ctx, 1, 2); err != nil {
+			t.Fatalf("unlike attempt %d: %v", i, err)
+		}
+	}
+
+	got := f.mustLoad(t)
+	want := interaction.State{Pair: f.pair, SecondLikesFirst: true}
+	if got != want {
+		t.Fatalf("state after repeats: got %+v, want %+v", got, want)
+	}
+	if active, found, _ := f.store.MatchStatus(ctx, f.pair); !found || active {
+		t.Fatalf("match must be inactive: active=%v found=%v", active, found)
+	}
+}
+
+// Отказ: на заблокированной паре отзыв отклоняется, состояние не меняется.
+func TestPGUnlikeBlockedPair(t *testing.T) {
+	f := newPGFixture(t, 1, 2)
+	ctx := context.Background()
+
+	f.mustReact(t, 1, 2)
+	f.mustReact(t, 2, 1)
+	if _, err := f.blocks.Block(ctx, 1, 2); err != nil {
+		t.Fatalf("block: %v", err)
+	}
+	blockedState := f.mustLoad(t)
+
+	if _, err := f.unlikes.Unlike(ctx, 1, 2); !errors.Is(err, usecase.ErrPairBlocked) {
+		t.Fatalf("expected ErrPairBlocked, got %v", err)
+	}
+	if got := f.mustLoad(t); got != blockedState {
+		t.Fatalf("blocked pair state changed: got %+v, want %+v", got, blockedState)
+	}
+	// Блокировка уже деактивировала match (контракт BlockStore); отзыв это не меняет.
+	if active, found, _ := f.store.MatchStatus(ctx, f.pair); !found || active {
+		t.Fatalf("match must stay inactive: active=%v found=%v", active, found)
+	}
+}
+
+// Ошибка после удаления реакции, но до изменения match: транзакция обязана
+// откатиться полностью. Сбой инжектируется триггером, падающим на UPDATE matches.
+func TestPGUnlikeRollbackOnMatchUpdateFailure(t *testing.T) {
+	f := newPGFixture(t, 1, 2)
+	ctx := context.Background()
+
+	f.mustReact(t, 1, 2)
+	f.mustReact(t, 2, 1)
+
+	if _, err := f.pool.Exec(ctx, `
+		CREATE OR REPLACE FUNCTION fail_match_update() RETURNS trigger AS $$
+		BEGIN
+			RAISE EXCEPTION 'injected failure: match update failed';
+		END $$ LANGUAGE plpgsql`); err != nil {
+		t.Fatalf("create trigger function: %v", err)
+	}
+	if _, err := f.pool.Exec(ctx, `
+		CREATE TRIGGER trg_fail_match_update
+		BEFORE UPDATE ON matches
+		FOR EACH ROW EXECUTE FUNCTION fail_match_update()`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = f.pool.Exec(context.Background(),
+			"DROP TRIGGER IF EXISTS trg_fail_match_update ON matches")
+		_, _ = f.pool.Exec(context.Background(),
+			"DROP FUNCTION IF EXISTS fail_match_update()")
+	})
+
+	if _, err := f.unlikes.Unlike(ctx, 1, 2); err == nil {
+		t.Fatal("expected injected failure, got nil")
+	}
+
+	// Полный откат: лайк не удалён, match остался активным.
+	got := f.mustLoad(t)
+	want := interaction.State{Pair: f.pair, FirstLikesSecond: true, SecondLikesFirst: true}
+	if got != want {
+		t.Fatalf("rollback failed: got %+v, want %+v", got, want)
+	}
+	if active, found, _ := f.store.MatchStatus(ctx, f.pair); !found || !active {
+		t.Fatalf("match must stay active: active=%v found=%v", active, found)
+	}
+}
+
+// Отзыв против встречного лайка, оба последовательных порядка.
+// Исходное состояние: лайк 1 -> 2. Дальше команды unlike(1, 2) и like(2 -> 1).
+func TestPGUnlikeVersusCounterLike(t *testing.T) {
+	t.Run("unlike first: match never appears", func(t *testing.T) {
+		f := newPGFixture(t, 1, 2)
+		ctx := context.Background()
+
+		f.mustReact(t, 1, 2)
+		if _, err := f.unlikes.Unlike(ctx, 1, 2); err != nil {
+			t.Fatalf("unlike: %v", err)
+		}
+		f.mustReact(t, 2, 1)
+
+		got := f.mustLoad(t)
+		want := interaction.State{Pair: f.pair, SecondLikesFirst: true}
+		if got != want {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+		if _, found, _ := f.store.MatchStatus(ctx, f.pair); found {
+			t.Fatal("match must not exist: pair was never mutual")
+		}
+	})
+
+	t.Run("counter like first: match created then deactivated", func(t *testing.T) {
+		f := newPGFixture(t, 1, 2)
+		ctx := context.Background()
+
+		f.mustReact(t, 1, 2)
+		f.mustReact(t, 2, 1)
+		if _, err := f.unlikes.Unlike(ctx, 1, 2); err != nil {
+			t.Fatalf("unlike: %v", err)
+		}
+
+		got := f.mustLoad(t)
+		want := interaction.State{Pair: f.pair, SecondLikesFirst: true}
+		if got != want {
+			t.Fatalf("got %+v, want %+v", got, want)
+		}
+		if active, found, _ := f.store.MatchStatus(ctx, f.pair); !found || active {
+			t.Fatalf("match must exist and be inactive: active=%v found=%v", active, found)
+		}
+	})
+}
+
+// Конкурентный отзыв против встречного лайка. Протокол advisory-блокировки
+// сериализует команды над парой, поэтому итоговое состояние обязано совпадать
+// с одной из двух допустимых последовательностей (см. TestPGUnlikeVersusCounterLike):
+// остаётся только лайк b -> a, а match либо отсутствует, либо неактивен.
+// Активный match или сохранившийся лайк a -> b — недопустимый исход.
+func TestPGConcurrentUnlikeVersusCounterLike(t *testing.T) {
+	ids := make([]int, 0, 40)
+	for i := 1; i <= 40; i++ {
+		ids = append(ids, i)
+	}
+	f := newPGFixture(t, ids...)
+	ctx := context.Background()
+
+	for i := 0; i < 20; i++ {
+		a, b := ids[2*i], ids[2*i+1] // a < b, пара канонична
+		pair, err := interaction.NewPair(a, b)
+		if err != nil {
+			t.Fatalf("pair: %v", err)
+		}
+		f.mustReact(t, a, b)
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if _, err := f.unlikes.Unlike(ctx, a, b); err != nil {
+				t.Errorf("unlike %d->%d: %v", a, b, err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := f.react.React(ctx, b, a); err != nil {
+				t.Errorf("counter like %d->%d: %v", b, a, err)
+			}
+		}()
+		wg.Wait()
+
+		state, found, err := f.store.Load(pair)
+		if err != nil {
+			t.Fatalf("iteration %d: load: %v", i, err)
+		}
+		want := interaction.State{Pair: pair, SecondLikesFirst: true}
+		if !found || state != want {
+			t.Fatalf("iteration %d: state matches no valid sequence: found=%v state=%+v", i, found, state)
+		}
+		if active, matchFound, err := f.store.MatchStatus(ctx, pair); err != nil || (matchFound && active) {
+			t.Fatalf("iteration %d: active match is impossible in any valid sequence: found=%v active=%v err=%v",
+				i, matchFound, active, err)
+		}
+	}
+}

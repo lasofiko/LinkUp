@@ -13,9 +13,11 @@ import (
 	"github.com/lasofiko/LinkUp/internal/config"
 	"github.com/lasofiko/LinkUp/internal/domain"
 	"github.com/lasofiko/LinkUp/internal/handler"
+	"github.com/lasofiko/LinkUp/internal/interaction"
 	"github.com/lasofiko/LinkUp/internal/matching"
 	"github.com/lasofiko/LinkUp/internal/profileclient"
 	"github.com/lasofiko/LinkUp/internal/repository/memory"
+	"github.com/lasofiko/LinkUp/internal/repository/postgres"
 	"github.com/lasofiko/LinkUp/internal/usecase"
 )
 
@@ -35,6 +37,10 @@ func run() error {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
+	// Контекст отменяется по SIGINT/SIGTERM — сигнал к graceful shutdown.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	users := memory.NewUserRepository()
 	for _, user := range demoUsers {
 		if err := users.Create(user); err != nil {
@@ -42,7 +48,14 @@ func run() error {
 		}
 	}
 	profiles := memory.NewProfiles(demoProfiles)
-	pairStore := memory.NewPairStore()
+
+	pairStore, closeStore, err := newPairStore(ctx, cfg, logger)
+	if err != nil {
+		return err
+	}
+	// Пул PostgreSQL закрывается один раз при выходе из run(),
+	// после остановки HTTP-сервера.
+	defer closeStore()
 
 	profileClient, err := profileclient.NewClient(
 		cfg.ProfileBaseURL,
@@ -55,6 +68,7 @@ func run() error {
 
 	reactService := usecase.NewReactService(users, profileClient, pairStore)
 	blockService := usecase.NewBlockService(users, pairStore)
+	unlikeService := usecase.NewUnlikeService(users, pairStore)
 	discoveryService := usecase.NewPairDiscoveryService(
 		matching.NewDiscoveryService(profiles),
 		pairStore,
@@ -63,6 +77,7 @@ func run() error {
 	mux := http.NewServeMux()
 	mux.Handle("GET /v1/me/discovery", handler.DiscoveryHandler(discoveryService))
 	mux.Handle("PUT /v1/me/likes/{targetID}", handler.LikeHandler(reactService))
+	mux.Handle("DELETE /v1/me/likes/{targetID}", handler.UnlikeHandler(unlikeService))
 	mux.Handle("GET /v1/me/pairs/{targetID}", handler.PairHandler(pairStore))
 	mux.Handle("PUT /v1/me/blocks/{targetID}", handler.BlockHandler(blockService))
 
@@ -86,12 +101,10 @@ func run() error {
 		serverErrors <- server.ListenAndServe()
 	}()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	logger.Info("LinkUp listening",
 		slog.String("address", cfg.LinkUp.Address),
 		slog.String("profile_base_url", cfg.ProfileBaseURL),
+		slog.String("store_backend", cfg.Store.Backend),
 		slog.Duration("command_timeout", cfg.CommandTimeout),
 	)
 
@@ -140,4 +153,39 @@ var demoProfiles = []domain.Profile{
 	{UserID: 3, City: "Moscow", Available: false},
 	{UserID: 4, City: "Moscow", Available: true},
 	{UserID: 5, City: "Moscow", Available: true},
+}
+
+// pairCommands — полный набор операций хранилища пар, нужный серверу:
+// чтение/запись состояния (interaction.Store) и команда блокировки.
+// Его реализуют и memory.PairStore, и postgres.PairStore.
+type pairCommands interface {
+	interaction.Store
+	usecase.BlockStore
+}
+
+// newPairStore возвращает хранилище пар согласно конфигурации:
+// in-memory (по умолчанию) или PostgreSQL с применением миграций
+// и фикстурой демо-пользователей. closeStore закрывает пул соединений
+// при shutdown (для memory — no-op).
+func newPairStore(ctx context.Context, cfg config.Config, logger *slog.Logger) (pairCommands, func(), error) {
+	if cfg.Store.Backend != "postgres" {
+		return memory.NewPairStore(), func() {}, nil
+	}
+
+	pool, err := postgres.NewPool(ctx, cfg.Store.DatabaseURL)
+	if err != nil {
+		return nil, nil, fmt.Errorf("connect postgres: %w", err)
+	}
+	if err := postgres.Migrate(ctx, pool, cfg.Store.MigrationsDir); err != nil {
+		pool.Close()
+		return nil, nil, fmt.Errorf("apply migrations: %w", err)
+	}
+	if err := postgres.SeedUsers(ctx, pool, demoUsers); err != nil {
+		pool.Close()
+		return nil, nil, fmt.Errorf("seed users: %w", err)
+	}
+	logger.Info("postgres pair store ready",
+		slog.String("migrations_dir", cfg.Store.MigrationsDir),
+	)
+	return postgres.NewPairStore(pool), pool.Close, nil
 }
