@@ -2,12 +2,9 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lasofiko/LinkUp/internal/interaction"
 )
@@ -25,11 +22,11 @@ var ErrStateWithoutPair = errors.New("state has no pair")
 // одинаковый и вторая блокировка пары в транзакции не берётся, поэтому
 // deadlock исключён по построению.
 type PairStore struct {
-	pool *pgxpool.Pool
+	db *sql.DB
 }
 
-func NewPairStore(pool *pgxpool.Pool) *PairStore {
-	return &PairStore{pool: pool}
+func NewPairStore(db *sql.DB) *PairStore {
+	return &PairStore{db: db}
 }
 
 var _ interaction.Store = (*PairStore)(nil)
@@ -37,17 +34,17 @@ var _ interaction.Store = (*PairStore)(nil)
 // querier покрывает и пул, и транзакцию, чтобы чтение состояния пары
 // работало одинаково внутри и вне транзакции.
 type querier interface {
-	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 func (s *PairStore) Load(pair interaction.Pair) (interaction.State, bool, error) {
-	return loadState(context.Background(), s.pool, pair)
+	return loadState(context.Background(), s.db, pair)
 }
 
 func loadState(ctx context.Context, q querier, pair interaction.Pair) (interaction.State, bool, error) {
 	var firstLikes, secondLikes, blocked bool
-	err := q.QueryRow(ctx, `
+	err := q.QueryRowContext(ctx, `
 		SELECT
 			EXISTS (SELECT 1 FROM likes WHERE from_user_id = $1 AND to_user_id = $2),
 			EXISTS (SELECT 1 FROM likes WHERE from_user_id = $2 AND to_user_id = $1),
@@ -76,7 +73,7 @@ func (s *PairStore) Save(state interaction.State) error {
 		return ErrStateWithoutPair
 	}
 	ctx := context.Background()
-	return s.withPairLock(ctx, state.Pair, func(tx pgx.Tx, prev interaction.State) error {
+	return s.withPairLock(ctx, state.Pair, func(tx *sql.Tx, prev interaction.State) error {
 		return persistState(ctx, tx, prev, state)
 	})
 }
@@ -91,7 +88,7 @@ func (s *PairStore) Update(
 	apply func(interaction.State) (interaction.State, bool, error),
 ) (interaction.State, error) {
 	var result interaction.State
-	err := s.withPairLock(ctx, pair, func(tx pgx.Tx, prev interaction.State) error {
+	err := s.withPairLock(ctx, pair, func(tx *sql.Tx, prev interaction.State) error {
 		next, changed, err := apply(prev)
 		if err != nil {
 			return err
@@ -126,11 +123,11 @@ func (s *PairStore) Block(ctx context.Context, pair interaction.Pair) (interacti
 // MatchStatus читает состояние match пары: существует ли строка и активна ли.
 // Нужен для проверки транзакционной связки «реакция + match» в тестах.
 func (s *PairStore) MatchStatus(ctx context.Context, pair interaction.Pair) (active bool, found bool, err error) {
-	err = s.pool.QueryRow(ctx, `
+	err = s.db.QueryRowContext(ctx, `
 		SELECT is_active FROM matches
 		WHERE first_user_id = $1 AND second_user_id = $2`,
 		int64(pair.FirstUserID), int64(pair.SecondUserID)).Scan(&active)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, nil
 	}
 	if err != nil {
@@ -142,15 +139,15 @@ func (s *PairStore) MatchStatus(ctx context.Context, pair interaction.Pair) (act
 // withPairLock открывает транзакцию, берёт advisory-блокировку пары
 // и читает текущее состояние. fn выполняется под блокировкой; её ошибка
 // или ошибка COMMIT откатывает все изменения.
-func (s *PairStore) withPairLock(ctx context.Context, pair interaction.Pair, fn func(tx pgx.Tx, prev interaction.State) error) error {
-	tx, err := s.pool.Begin(ctx)
+func (s *PairStore) withPairLock(ctx context.Context, pair interaction.Pair, fn func(tx *sql.Tx, prev interaction.State) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	// После Commit Rollback возвращает pgx.ErrTxClosed — это ожидаемо.
-	defer func() { _ = tx.Rollback(ctx) }()
+	// После Commit Rollback возвращает sql.ErrTxDone — это ожидаемо.
+	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.Exec(ctx,
+	if _, err := tx.ExecContext(ctx,
 		"SELECT pg_advisory_xact_lock($1, $2)",
 		int64(pair.FirstUserID), int64(pair.SecondUserID)); err != nil {
 		return fmt.Errorf("lock pair %v: %w", pair, err)
@@ -167,7 +164,7 @@ func (s *PairStore) withPairLock(ctx context.Context, pair interaction.Pair, fn 
 	if err := fn(tx, prev); err != nil {
 		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit tx: %w", err)
 	}
 	return nil
@@ -179,7 +176,7 @@ func (s *PairStore) withPairLock(ctx context.Context, pair interaction.Pair, fn 
 // направления. Блокировка только добавляется (снятия в модели нет).
 // Match активируется при взаимности и деактивируется иначе — той же
 // транзакцией, что и изменение реакции.
-func persistState(ctx context.Context, tx pgx.Tx, prev, next interaction.State) error {
+func persistState(ctx context.Context, tx querier, prev, next interaction.State) error {
 	first, second := int64(next.Pair.FirstUserID), int64(next.Pair.SecondUserID)
 
 	if err := syncLike(ctx, tx, first, second, prev.FirstLikesSecond, next.FirstLikesSecond); err != nil {
@@ -190,7 +187,7 @@ func persistState(ctx context.Context, tx pgx.Tx, prev, next interaction.State) 
 	}
 
 	if !prev.Blocked && next.Blocked {
-		if _, err := tx.Exec(ctx, `
+		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO pair_blocks (first_user_id, second_user_id)
 			VALUES ($1, $2)
 			ON CONFLICT (first_user_id, second_user_id) DO NOTHING`,
@@ -200,7 +197,7 @@ func persistState(ctx context.Context, tx pgx.Tx, prev, next interaction.State) 
 	}
 
 	if next.IsMutual() {
-		if _, err := tx.Exec(ctx, `
+		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO matches (first_user_id, second_user_id, is_active)
 			VALUES ($1, $2, TRUE)
 			ON CONFLICT (first_user_id, second_user_id)
@@ -209,7 +206,7 @@ func persistState(ctx context.Context, tx pgx.Tx, prev, next interaction.State) 
 			return fmt.Errorf("activate match %v: %w", next.Pair, err)
 		}
 	} else {
-		if _, err := tx.Exec(ctx, `
+		if _, err := tx.ExecContext(ctx, `
 			UPDATE matches
 			SET is_active = FALSE, updated_at = now()
 			WHERE first_user_id = $1 AND second_user_id = $2 AND is_active`,
@@ -220,15 +217,15 @@ func persistState(ctx context.Context, tx pgx.Tx, prev, next interaction.State) 
 	return nil
 }
 
-func syncLike(ctx context.Context, tx pgx.Tx, from, to int64, had, has bool) error {
+func syncLike(ctx context.Context, q querier, from, to int64, had, has bool) error {
 	switch {
 	case had && !has:
-		if _, err := tx.Exec(ctx,
+		if _, err := q.ExecContext(ctx,
 			"DELETE FROM likes WHERE from_user_id = $1 AND to_user_id = $2", from, to); err != nil {
 			return fmt.Errorf("delete like %d->%d: %w", from, to, err)
 		}
 	case !had && has:
-		if _, err := tx.Exec(ctx,
+		if _, err := q.ExecContext(ctx,
 			"INSERT INTO likes (from_user_id, to_user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", from, to); err != nil {
 			return fmt.Errorf("insert like %d->%d: %w", from, to, err)
 		}

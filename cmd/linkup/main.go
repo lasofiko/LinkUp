@@ -172,20 +172,24 @@ func newPairStore(ctx context.Context, cfg config.Config, logger *slog.Logger) (
 		return memory.NewPairStore(), func() {}, nil
 	}
 
-	pool, err := postgres.NewPool(ctx, cfg.Store.DatabaseURL)
+	pool, err := postgres.NewDB(ctx, cfg.Store.DatabaseURL, postgres.PoolConfig{
+		MaxOpenConns:    cfg.Store.MaxOpenConns,
+		MaxIdleConns:    cfg.Store.MaxIdleConns,
+		ConnMaxLifetime: cfg.Store.ConnMaxLifetime,
+	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("connect postgres: %w", err)
 	}
 	if err := postgres.Migrate(ctx, pool, cfg.Store.MigrationsDir); err != nil {
-		pool.Close()
+		_ = pool.Close()
 		return nil, nil, fmt.Errorf("apply migrations: %w", err)
 	}
 	if err := postgres.SeedUsers(ctx, pool, demoUsers); err != nil {
-		pool.Close()
+		_ = pool.Close()
 		return nil, nil, fmt.Errorf("seed users: %w", err)
 	}
 	logger.Info("postgres pair store ready",
 		slog.String("migrations_dir", cfg.Store.MigrationsDir),
 	)
-	return postgres.NewPairStore(pool), pool.Close, nil
+	return postgres.NewPairStore(pool), func() { _ = pool.Close() }, nil
 }

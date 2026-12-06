@@ -2,31 +2,46 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-// NewPool создаёт переиспользуемый пул соединений с PostgreSQL и сразу
-// проверяет доступность БД. Пул один на процесс, потокобезопасен; все
-// репозитории работают через него. Закрывается один раз при shutdown
-// (Close владельца пула в cmd/linkup).
-func NewPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
-	cfg, err := pgxpool.ParseConfig(databaseURL)
-	if err != nil {
-		return nil, fmt.Errorf("parse database url: %w", err)
-	}
-	cfg.MaxConns = 10
+// PoolConfig — настройки пула соединений database/sql.
+type PoolConfig struct {
+	MaxOpenConns    int
+	MaxIdleConns    int
+	ConnMaxLifetime time.Duration
+}
 
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		return nil, fmt.Errorf("create pool: %w", err)
+// DefaultPoolConfig возвращает настройки пула по умолчанию.
+func DefaultPoolConfig() PoolConfig {
+	return PoolConfig{
+		MaxOpenConns:    10,
+		MaxIdleConns:    5,
+		ConnMaxLifetime: 30 * time.Minute,
 	}
+}
 
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
+// NewDB создаёт переиспользуемый пул соединений database/sql поверх
+// драйвера pgx и сразу проверяет доступность БД. Пул один на процесс,
+// потокобезопасен; все репозитории работают через него. Закрывается
+// один раз при shutdown (Close владельца пула в cmd/linkup).
+func NewDB(ctx context.Context, databaseURL string, poolConfig PoolConfig) (*sql.DB, error) {
+	db, err := sql.Open("pgx", databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	db.SetMaxOpenConns(poolConfig.MaxOpenConns)
+	db.SetMaxIdleConns(poolConfig.MaxIdleConns)
+	db.SetConnMaxLifetime(poolConfig.ConnMaxLifetime)
+
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
 
-	return pool, nil
+	return db, nil
 }

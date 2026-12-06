@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"database/sql"
 
 	"github.com/lasofiko/LinkUp/internal/domain"
 	"github.com/lasofiko/LinkUp/internal/interaction"
@@ -16,7 +16,7 @@ import (
 )
 
 type pgFixture struct {
-	pool    *pgxpool.Pool
+	db      *sql.DB
 	store   *PairStore
 	react   *usecase.ReactService
 	unlikes *usecase.UnlikeService
@@ -30,7 +30,7 @@ type pgFixture struct {
 // потому что таблица users — якорь внешних ключей.
 func newPGFixture(t *testing.T, ids ...int) pgFixture {
 	t.Helper()
-	pool := testPool(t)
+	db := testDB(t)
 
 	users := memory.NewUserRepository()
 	profiles := make([]domain.Profile, 0, len(ids))
@@ -38,18 +38,18 @@ func newPGFixture(t *testing.T, ids ...int) pgFixture {
 		if err := users.Create(domain.User{ID: id, Name: fmt.Sprintf("user%d", id)}); err != nil {
 			t.Fatalf("memory user %d: %v", id, err)
 		}
-		createUser(t, pool, id, fmt.Sprintf("user%d", id))
+		createUser(t, db, id, fmt.Sprintf("user%d", id))
 		profiles = append(profiles, domain.Profile{UserID: id, Available: true})
 	}
 
-	store := NewPairStore(pool)
+	store := NewPairStore(db)
 	profileStore := memory.NewProfiles(profiles)
 	pair, err := interaction.NewPair(ids[0], ids[1])
 	if err != nil {
 		t.Fatalf("pair: %v", err)
 	}
 	return pgFixture{
-		pool:    pool,
+		db:      db,
 		store:   store,
 		react:   usecase.NewReactService(users, profileStore, store),
 		unlikes: usecase.NewUnlikeService(users, store),
@@ -195,23 +195,23 @@ func TestPGUnlikeRollbackOnMatchUpdateFailure(t *testing.T) {
 	f.mustReact(t, 1, 2)
 	f.mustReact(t, 2, 1)
 
-	if _, err := f.pool.Exec(ctx, `
+	if _, err := f.db.ExecContext(ctx, `
 		CREATE OR REPLACE FUNCTION fail_match_update() RETURNS trigger AS $$
 		BEGIN
 			RAISE EXCEPTION 'injected failure: match update failed';
 		END $$ LANGUAGE plpgsql`); err != nil {
 		t.Fatalf("create trigger function: %v", err)
 	}
-	if _, err := f.pool.Exec(ctx, `
+	if _, err := f.db.ExecContext(ctx, `
 		CREATE TRIGGER trg_fail_match_update
 		BEFORE UPDATE ON matches
 		FOR EACH ROW EXECUTE FUNCTION fail_match_update()`); err != nil {
 		t.Fatalf("create trigger: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = f.pool.Exec(context.Background(),
+		_, _ = f.db.ExecContext(context.Background(),
 			"DROP TRIGGER IF EXISTS trg_fail_match_update ON matches")
-		_, _ = f.pool.Exec(context.Background(),
+		_, _ = f.db.ExecContext(context.Background(),
 			"DROP FUNCTION IF EXISTS fail_match_update()")
 	})
 
