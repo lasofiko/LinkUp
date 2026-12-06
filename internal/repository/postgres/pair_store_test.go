@@ -67,7 +67,7 @@ func (f pgFixture) mustReact(t *testing.T, from, to int) {
 
 func (f pgFixture) mustLoad(t *testing.T) interaction.State {
 	t.Helper()
-	state, found, err := f.store.Load(f.pair)
+	state, found, err := f.store.Load(context.Background(), f.pair)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -311,7 +311,7 @@ func TestPGConcurrentUnlikeVersusCounterLike(t *testing.T) {
 		}()
 		wg.Wait()
 
-		state, found, err := f.store.Load(pair)
+		state, found, err := f.store.Load(ctx, pair)
 		if err != nil {
 			t.Fatalf("iteration %d: load: %v", i, err)
 		}

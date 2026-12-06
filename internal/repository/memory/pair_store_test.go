@@ -18,7 +18,7 @@ func TestPairStoreLoadSave(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	state, found, err := store.Load(pair)
+	state, found, err := store.Load(context.Background(), pair)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -26,22 +26,22 @@ func TestPairStoreLoadSave(t *testing.T) {
 		t.Fatalf("empty store: state=%#v found=%v", state, found)
 	}
 
-	if err := store.Save(interaction.State{}); err == nil {
+	if err := store.Save(context.Background(), interaction.State{}); err == nil {
 		t.Fatal("Save without a pair: want error")
 	}
 
 	want := interaction.State{Pair: pair, FirstLikesSecond: true}
-	if err := store.Save(want); err != nil {
+	if err := store.Save(context.Background(), want); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 
-	got, found, err := store.Load(pair)
+	got, found, err := store.Load(context.Background(), pair)
 	if err != nil || !found || got != want {
 		t.Fatalf("Load after Save: %#v, %v, %v", got, found, err)
 	}
 
 	got.FirstLikesSecond = false
-	again, _, err := store.Load(pair)
+	again, _, err := store.Load(context.Background(), pair)
 	if err != nil || !again.FirstLikesSecond {
 		t.Fatalf("mutating a loaded state leaked into the store: %#v, %v", again, err)
 	}
@@ -96,7 +96,7 @@ func TestPairStoreConcurrentOppositeAndRepeatedLikes(t *testing.T) {
 		t.Fatalf("likes lost or duplicated: %d state changes, want exactly 2 (one per direction)", changedTotal)
 	}
 
-	state, found, err := store.Load(pair)
+	state, found, err := store.Load(context.Background(), pair)
 	if err != nil || !found {
 		t.Fatalf("final Load: %#v, %v, %v", state, found, err)
 	}
@@ -151,7 +151,7 @@ func TestReactServiceConcurrentLikesThroughPairStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, found, err := store.Load(pair)
+	state, found, err := store.Load(context.Background(), pair)
 	if err != nil || !found {
 		t.Fatalf("final Load: %#v, %v, %v", state, found, err)
 	}

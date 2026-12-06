@@ -13,8 +13,8 @@ var ErrInvalidUnlikeID = errors.New("invalid unlike user id")
 // UnlikeService отзывает лайк актора (actorID -> targetID).
 //
 // Команда идёт через тот же протокол защиты пары, что лайк (ReactService)
-// и блокировка (BlockService): атомарный PairCommander.Update по канонической
-// паре, а для хранилищ без Update — Load/apply/Save.
+// и блокировка (BlockService): атомарный interaction.Commander.Update по
+// канонической паре, а для хранилищ без Update — Load/apply/Save.
 //
 // Зафиксированное поведение:
 //   - повторный отзыв и отзыв при отсутствии реакции — успешный no-op,
@@ -59,11 +59,11 @@ func (s *UnlikeService) Unlike(ctx context.Context, actorID, targetID int) (inte
 		return interaction.ApplyUnlike(state, actorID, targetID)
 	}
 
-	if commander, ok := s.store.(PairCommander); ok {
+	if commander, ok := s.store.(interaction.Commander); ok {
 		return commander.Update(ctx, pair, apply)
 	}
 
-	state, found, err := s.store.Load(pair)
+	state, found, err := s.store.Load(ctx, pair)
 	if err != nil {
 		return interaction.State{}, fmt.Errorf("load unlike pair %v: %w", pair, err)
 	}
@@ -78,7 +78,7 @@ func (s *UnlikeService) Unlike(ctx context.Context, actorID, targetID int) (inte
 		if err := ctx.Err(); err != nil {
 			return interaction.State{}, err
 		}
-		if err := s.store.Save(next); err != nil {
+		if err := s.store.Save(ctx, next); err != nil {
 			return interaction.State{}, fmt.Errorf("save unlike pair %v: %w", pair, err)
 		}
 	}

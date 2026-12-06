@@ -1,6 +1,9 @@
 package interaction
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
 var (
 	ErrSameUser  = errors.New("interaction requires two different users")
@@ -24,13 +27,17 @@ func NewPair(userID, otherUserID int) (Pair, error) {
 	return Pair{FirstUserID: userID, SecondUserID: otherUserID}, nil
 }
 
-// State stores two directed likes under one canonical pair key.
-// A zero State means that there has been no interaction yet.
+// State — общий тип результата пары: направленные лайки, блокировка
+// и сохранённый match (активность и ID). A zero State means that there
+// has been no interaction yet. MatchID is zero while the pair has no
+// stored match.
 type State struct {
 	Pair             Pair
 	FirstLikesSecond bool
 	SecondLikesFirst bool
 	Blocked          bool
+	MatchActive      bool
+	MatchID          int64
 }
 
 func (s State) HasLike(fromUserID, toUserID int) bool {
@@ -49,12 +56,25 @@ func (s State) IsMutual() bool {
 
 // Reader is the only dependency needed by candidate filtering (contract B).
 type Reader interface {
-	Load(pair Pair) (State, bool, error)
+	Load(ctx context.Context, pair Pair) (State, bool, error)
 }
 
 // Store is the dependency used by the reaction command (contract C).
 // Save receives a fully formed state and must not partially mutate storage on error.
 type Store interface {
 	Reader
-	Save(state State) error
+	Save(ctx context.Context, state State) error
+}
+
+// Commander is the transactional command dependency: Update performs an
+// atomic read-modify-write of one pair state. apply is called with the
+// current state inside the pair guard; returning changed=false skips the
+// write. The returned state is the persisted one (including a newly
+// assigned MatchID when the store saves matches).
+type Commander interface {
+	Update(
+		ctx context.Context,
+		pair Pair,
+		apply func(State) (State, bool, error),
+	) (State, error)
 }

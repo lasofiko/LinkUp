@@ -39,7 +39,7 @@ func TestUnlikeSingleLike(t *testing.T) {
 	}
 
 	pair, _ := interaction.NewPair(1, 2)
-	got, found, err := store.Load(pair)
+	got, found, err := store.Load(ctx, pair)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestUnlikeFromMutualPair(t *testing.T) {
 	}
 
 	pair, _ := interaction.NewPair(1, 2)
-	stored, found, err := store.Load(pair)
+	stored, found, err := store.Load(ctx, pair)
 	if err != nil || !found || stored != state {
 		t.Fatalf("stored: %+v, found=%v, err=%v", stored, found, err)
 	}
@@ -131,7 +131,7 @@ func TestUnlikeBlockedPair(t *testing.T) {
 
 	// Состояние заблокированной пары не изменилось.
 	pair, _ := interaction.NewPair(1, 2)
-	stored, found, err := store.Load(pair)
+	stored, found, err := store.Load(ctx, pair)
 	if err != nil || !found || !stored.Blocked || !stored.HasLike(1, 2) || !stored.HasLike(2, 1) {
 		t.Fatalf("blocked state changed: %+v, found=%v, err=%v", stored, found, err)
 	}

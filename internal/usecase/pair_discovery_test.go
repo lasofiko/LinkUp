@@ -15,12 +15,12 @@ type pairStoreFixture map[interaction.Pair]interaction.State
 
 var _ interaction.Store = pairStoreFixture{}
 
-func (s pairStoreFixture) Load(pair interaction.Pair) (interaction.State, bool, error) {
+func (s pairStoreFixture) Load(_ context.Context, pair interaction.Pair) (interaction.State, bool, error) {
 	state, found := s[pair]
 	return state, found, nil
 }
 
-func (s pairStoreFixture) Save(state interaction.State) error {
+func (s pairStoreFixture) Save(_ context.Context, state interaction.State) error {
 	s[state.Pair] = state
 	return nil
 }
@@ -51,7 +51,7 @@ func TestPairDiscoveryReadsSavedChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, command := range [][2]int{{1, 2}, {2, 1}, {1, 2}, {2, 1}} {
-		state, _, err := store.Load(pair)
+		state, _, err := store.Load(context.Background(), pair)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,7 +60,7 @@ func TestPairDiscoveryReadsSavedChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 		if changed {
-			if err := store.Save(next); err != nil {
+			if err := store.Save(context.Background(), next); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -94,7 +94,7 @@ type pairReaderStub struct {
 	err   error
 }
 
-func (r *pairReaderStub) Load(pair interaction.Pair) (interaction.State, bool, error) {
+func (r *pairReaderStub) Load(_ context.Context, pair interaction.Pair) (interaction.State, bool, error) {
 	return r.state, r.found, r.err
 }
 
@@ -116,7 +116,7 @@ func TestPairCandidatesStates(t *testing.T) {
 			reader := &pairReaderStub{state: interaction.State{Pair: pair, FirstLikesSecond: tt.outgoing, SecondLikesFirst: tt.incoming}, found: tt.found}
 			profiles := []domain.Profile{{UserID: 1, Available: true, Interests: []domain.Interest{"Go"}}, {UserID: 2, Available: true, Interests: []domain.Interest{"Go"}}, {UserID: 3}}
 			for _, side := range []struct{ id, want int }{{1, tt.wantA}, {2, tt.wantB}} {
-				got, err := FilterPairCandidates(side.id, profiles, reader)
+				got, err := FilterPairCandidates(context.Background(), side.id, profiles, reader)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -125,7 +125,7 @@ func TestPairCandidatesStates(t *testing.T) {
 				}
 				if len(got) > 0 {
 					got[0].Interests[0] = "Changed"
-					again, err := FilterPairCandidates(side.id, profiles, reader)
+					again, err := FilterPairCandidates(context.Background(), side.id, profiles, reader)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -144,7 +144,7 @@ func TestPairCandidatesReadErrors(t *testing.T) {
 		{err: root},
 		{found: true, state: interaction.State{Pair: interaction.Pair{FirstUserID: 1, SecondUserID: 3}}},
 	} {
-		got, err := FilterPairCandidates(1, []domain.Profile{{UserID: 2, Available: true}}, reader)
+		got, err := FilterPairCandidates(context.Background(), 1, []domain.Profile{{UserID: 2, Available: true}}, reader)
 		if got != nil || err == nil {
 			t.Fatalf("expected error and nil result, got %#v, %v", got, err)
 		}
@@ -170,7 +170,7 @@ func TestPairCandidatesRepeatedTransitions(t *testing.T) {
 		}
 		reader.state, reader.found = next, true
 		for _, id := range []int{1, 2} {
-			got, err := FilterPairCandidates(id, profiles, reader)
+			got, err := FilterPairCandidates(context.Background(), id, profiles, reader)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -187,7 +187,7 @@ func TestPairCandidatesRepeatedTransitions(t *testing.T) {
 
 type isolatedPairReader struct{ state interaction.State }
 
-func (r isolatedPairReader) Load(pair interaction.Pair) (interaction.State, bool, error) {
+func (r isolatedPairReader) Load(_ context.Context, pair interaction.Pair) (interaction.State, bool, error) {
 	if pair == r.state.Pair {
 		return r.state, true, nil
 	}
@@ -199,7 +199,7 @@ func TestPairCandidatesUnrelatedPairs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := FilterPairCandidates(3, []domain.Profile{{UserID: 2, Available: true}, {UserID: 1, Available: true}}, isolatedPairReader{state: state})
+	got, err := FilterPairCandidates(context.Background(), 3, []domain.Profile{{UserID: 2, Available: true}, {UserID: 1, Available: true}}, isolatedPairReader{state: state})
 	if err != nil {
 		t.Fatal(err)
 	}

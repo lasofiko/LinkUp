@@ -16,7 +16,7 @@ type Reactions interface {
 }
 
 type Pairs interface {
-	Load(pair interaction.Pair) (interaction.State, bool, error)
+	Load(ctx context.Context, pair interaction.Pair) (interaction.State, bool, error)
 }
 
 type Blocks interface {

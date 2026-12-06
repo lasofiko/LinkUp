@@ -54,7 +54,7 @@ func (f *httpReactFixture) GetProfile(_ context.Context, id int) (domain.Profile
 	return p, nil
 }
 
-func (f *httpReactFixture) Load(pair interaction.Pair) (interaction.State, bool, error) {
+func (f *httpReactFixture) Load(_ context.Context, pair interaction.Pair) (interaction.State, bool, error) {
 	if f.loadErr != nil {
 		return interaction.State{}, false, fmt.Errorf("load: %w", f.loadErr)
 	}
@@ -62,7 +62,7 @@ func (f *httpReactFixture) Load(pair interaction.Pair) (interaction.State, bool,
 	return state, ok, nil
 }
 
-func (f *httpReactFixture) Save(state interaction.State) error {
+func (f *httpReactFixture) Save(_ context.Context, state interaction.State) error {
 	f.saves++
 	f.states[state.Pair] = state
 	return nil

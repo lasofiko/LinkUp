@@ -133,7 +133,7 @@ func PairHandler(pairs Pairs) http.Handler {
 			writeHandlerError(w, err)
 			return
 		}
-		state, found, err := pairs.Load(pair)
+		state, found, err := pairs.Load(r.Context(), pair)
 		if err != nil {
 			writeHandlerError(w, err)
 			return

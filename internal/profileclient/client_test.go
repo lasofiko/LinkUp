@@ -316,6 +316,7 @@ type testPairStore struct {
 }
 
 func (s *testPairStore) Load(
+	_ context.Context,
 	pair interaction.Pair,
 ) (interaction.State, bool, error) {
 	if !s.found || s.state.Pair != pair {
@@ -325,7 +326,7 @@ func (s *testPairStore) Load(
 	return s.state, true, nil
 }
 
-func (s *testPairStore) Save(state interaction.State) error {
+func (s *testPairStore) Save(_ context.Context, state interaction.State) error {
 	s.state = state
 	s.found = true
 	s.saves++

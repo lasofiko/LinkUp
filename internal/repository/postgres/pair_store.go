@@ -38,8 +38,8 @@ type querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func (s *PairStore) Load(pair interaction.Pair) (interaction.State, bool, error) {
-	return loadState(context.Background(), s.db, pair)
+func (s *PairStore) Load(ctx context.Context, pair interaction.Pair) (interaction.State, bool, error) {
+	return loadState(ctx, s.db, pair)
 }
 
 func loadState(ctx context.Context, q querier, pair interaction.Pair) (interaction.State, bool, error) {
@@ -68,11 +68,10 @@ func loadState(ctx context.Context, q querier, pair interaction.Pair) (interacti
 // Save сохраняет полное состояние пары одной транзакцией под блокировкой пары.
 // Частичная запись при ошибке невозможна: изменения применяются как diff
 // внутри транзакции и откатываются целиком.
-func (s *PairStore) Save(state interaction.State) error {
+func (s *PairStore) Save(ctx context.Context, state interaction.State) error {
 	if state.Pair == (interaction.Pair{}) {
 		return ErrStateWithoutPair
 	}
-	ctx := context.Background()
 	return s.withPairLock(ctx, state.Pair, func(tx *sql.Tx, prev interaction.State) error {
 		return persistState(ctx, tx, prev, state)
 	})
