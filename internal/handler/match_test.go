@@ -14,6 +14,7 @@ import (
 	"github.com/lasofiko/LinkUp/internal/domain"
 	"github.com/lasofiko/LinkUp/internal/interaction"
 	"github.com/lasofiko/LinkUp/internal/profileclient"
+	"github.com/lasofiko/LinkUp/internal/repository"
 	"github.com/lasofiko/LinkUp/internal/repository/memory"
 	"github.com/lasofiko/LinkUp/internal/usecase"
 )
@@ -199,6 +200,8 @@ func TestPairHTTPWrappedErrors(t *testing.T) {
 		{"dependency", profileclient.ErrDependency, 502, "dependency_failure"},
 		{"dependency timeout", profileclient.ErrTimeout, 504, "dependency_timeout"},
 		{"typed timeout", fmt.Errorf("%w: %w", profileclient.ErrDependency, &net.DNSError{IsTimeout: true}), 504, "dependency_timeout"},
+		{"temporary storage", fmt.Errorf("load: %w", repository.ErrTemporary), 503, "temporary_failure"},
+		{"commit unknown", fmt.Errorf("commit: %w", repository.ErrCommitUnknown), 500, "commit_outcome_unknown"},
 		{"internal", errors.New("secret storage failure"), 500, "internal_error"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

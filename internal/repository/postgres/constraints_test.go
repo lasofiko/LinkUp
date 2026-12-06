@@ -107,7 +107,6 @@ func TestConstraints(t *testing.T) {
 		assertPGCode(t, err, "23503")
 	})
 
-
 	t.Run("interaction_pairs: CHECK canonical order", func(t *testing.T) {
 		resetTables(t, db)
 		createUser(t, db, 1, "a")

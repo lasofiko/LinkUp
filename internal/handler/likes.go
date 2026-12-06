@@ -12,6 +12,7 @@ import (
 	"github.com/lasofiko/LinkUp/internal/domain"
 	"github.com/lasofiko/LinkUp/internal/interaction"
 	"github.com/lasofiko/LinkUp/internal/profileclient"
+	"github.com/lasofiko/LinkUp/internal/repository"
 	"github.com/lasofiko/LinkUp/internal/repository/memory"
 	"github.com/lasofiko/LinkUp/internal/usecase"
 )
@@ -62,6 +63,7 @@ func pairDTO(userID, targetID int, state interaction.State) PairResponse {
 		Liked:    state.HasLike(userID, targetID),
 		LikedBy:  state.HasLike(targetID, userID),
 		Mutual:   state.IsMutual(),
+		MatchID:  state.MatchID,
 	}
 }
 
@@ -85,6 +87,11 @@ func writeHandlerError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "not_found", "required user or profile was not found")
 	case errors.Is(err, interaction.ErrSameUser):
 		writeError(w, http.StatusConflict, "invalid_transition", "cannot interact with yourself")
+	case repository.IsTemporary(err):
+		writeError(w, http.StatusServiceUnavailable, "temporary_failure", "storage is temporarily unavailable, retry the command")
+	case repository.IsCommitUnknown(err):
+		// Слепой повтор запрещён: клиент обязан перечитать состояние пары.
+		writeError(w, http.StatusInternalServerError, "commit_outcome_unknown", "command outcome is unknown, reload the pair state before retrying")
 	case errors.Is(err, profileclient.ErrTimeout):
 		writeError(w, http.StatusGatewayTimeout, "dependency_timeout", "profile service timed out")
 	case errors.Is(err, profileclient.ErrDependency):

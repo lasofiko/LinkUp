@@ -18,17 +18,18 @@
 ## Протокол защиты пары
 
 Все команды над парой (лайк `ReactService`, блокировка `BlockService`,
-отзыв `UnlikeService`) идут через один протокол — `PairCommander.Update`
+отзыв `UnlikeService`) идут через один протокол — `interaction.Commander.Update`
 по канонической `interaction.Pair` (first < second). PostgreSQL-реализация
 (`internal/repository/postgres.PairStore`) выполняет каждую команду в одной
-транзакции, первым действием беря `pg_advisory_xact_lock(first, second)`.
-Блокировка снимается при COMMIT/ROLLBACK, порядок захвата всегда одинаковый,
-вторая блокировка в транзакции не берётся — поэтому команды над одной парой
-сериализуются, а deadlock исключён по построению.
+транзакции по протоколу пары: создание строки `interaction_pairs`,
+`SELECT ... FOR UPDATE`, актуальные проверки, изменения, COMMIT
+(подробно — [sprint-5-pair-protocol.md](sprint-5-pair-protocol.md)).
+Блокировка строки снимается при COMMIT/ROLLBACK — поэтому команды над одной
+парой сериализуются, а deadlock исключён по построению.
 
 ## Транзакция отзыва
 
-Отзыв в одной транзакции удаляет направленный лайк из `likes` и
+Отзыв в одной транзакции удаляет направленную реакцию из `reactions` и
 деактивирует `matches.is_active`. Ошибка между этими шагами откатывает оба
 изменения — это проверяется интеграционным тестом с триггером, падающим
 на `UPDATE matches` (`TestPGUnlikeRollbackOnMatchUpdateFailure`).
@@ -38,16 +39,9 @@
 
 ## Схема хранилища
 
-- `users` — якорь внешних ключей; при старте сервера заполняется фикстурой
-  demoUsers (`ON CONFLICT DO NOTHING`).
-- `likes(from_user_id, to_user_id)` — направленные лайки, PK направления,
-  `CHECK (from <> to)`.
-- `pair_blocks(first_user_id, second_user_id)` — симметричная блокировка,
-  одна строка на каноническую пару, `CHECK (first < second)`.
-- `matches(first_user_id, second_user_id, is_active)` — одна строка на пару
-  (PK), `CHECK (first < second)`; история пары сохраняется.
-
-Все внешние ключи — `ON DELETE CASCADE`; NOT NULL на всех рабочих колонках.
+Актуальная схема — в [sprint-5-pair-protocol.md](sprint-5-pair-protocol.md);
+таблицы `likes` и `pair_blocks` заменены на `reactions` и
+`interaction_pairs`.
 
 ## Запуск и тесты
 

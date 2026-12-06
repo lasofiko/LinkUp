@@ -46,10 +46,11 @@ type DiscoveryResponse struct {
 }
 
 type PairResponse struct {
-	TargetID int  `json:"target_id"`
-	Liked    bool `json:"liked"`
-	LikedBy  bool `json:"liked_by"`
-	Mutual   bool `json:"mutual"`
+	TargetID int   `json:"target_id"`
+	Liked    bool  `json:"liked"`
+	LikedBy  bool  `json:"liked_by"`
+	Mutual   bool  `json:"mutual"`
+	MatchID  int64 `json:"match_id,omitempty"`
 }
 
 type ErrorResponse struct {
