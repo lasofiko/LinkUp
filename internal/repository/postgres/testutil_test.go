@@ -32,11 +32,18 @@ func testDB(t *testing.T) *sql.DB {
 	if err := Migrate(ctx, db, "../../../migrations"); err != nil {
 		t.Fatalf("apply migrations: %v", err)
 	}
+	resetTables(t, db)
+	return db
+}
+
+// resetTables очищает все таблицы, чтобы сценарии и сабтесты не зависели
+// от данных друг друга.
+func resetTables(t *testing.T, db *sql.DB) {
+	t.Helper()
 	if _, err := db.ExecContext(context.Background(),
-		"TRUNCATE likes, pair_blocks, matches, users RESTART IDENTITY CASCADE"); err != nil {
+		"TRUNCATE reactions, interaction_pairs, likes, pair_blocks, matches, profile_interests, profiles, users RESTART IDENTITY CASCADE"); err != nil {
 		t.Fatalf("reset tables: %v", err)
 	}
-	return db
 }
 
 // createUser вставляет пользователя с явным id, чтобы тестовые фикстуры
@@ -46,5 +53,14 @@ func createUser(t *testing.T, db *sql.DB, id int, name string) {
 	if _, err := db.ExecContext(context.Background(),
 		"INSERT INTO users (id, name) VALUES ($1, $2)", int64(id), name); err != nil {
 		t.Fatalf("create user %d: %v", id, err)
+	}
+}
+
+// createProfile вставляет профиль пользователя с версией по умолчанию.
+func createProfile(t *testing.T, db *sql.DB, userID int) {
+	t.Helper()
+	if _, err := db.ExecContext(context.Background(),
+		"INSERT INTO profiles (user_id) VALUES ($1)", int64(userID)); err != nil {
+		t.Fatalf("create profile %d: %v", userID, err)
 	}
 }
