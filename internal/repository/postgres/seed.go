@@ -9,8 +9,9 @@ import (
 )
 
 // SeedUsers вставляет демо-пользователей как фикстуры: строки users нужны
-// как якорь внешних ключей для likes/pair_blocks/matches. Существующие
-// пользователи пропускаются, поэтому вызов при каждом старте безопасен.
+// как якорь внешних ключей для reactions/interaction_pairs/matches.
+// Существующие пользователи пропускаются, поэтому вызов при каждом старте
+// безопасен.
 func SeedUsers(ctx context.Context, db *sql.DB, users []domain.User) error {
 	for _, user := range users {
 		if _, err := db.ExecContext(ctx, `

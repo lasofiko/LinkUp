@@ -107,38 +107,6 @@ func TestConstraints(t *testing.T) {
 		assertPGCode(t, err, "23503")
 	})
 
-	t.Run("likes: PRIMARY KEY direction", func(t *testing.T) {
-		resetTables(t, db)
-		createUser(t, db, 1, "a")
-		createUser(t, db, 2, "b")
-		if _, err := db.ExecContext(ctx, "INSERT INTO likes (from_user_id, to_user_id) VALUES (1, 2)"); err != nil {
-			t.Fatalf("first insert: %v", err)
-		}
-		_, err := db.ExecContext(ctx, "INSERT INTO likes (from_user_id, to_user_id) VALUES (1, 2)")
-		assertPGCode(t, err, "23505")
-	})
-
-	t.Run("likes: CHECK no self like", func(t *testing.T) {
-		resetTables(t, db)
-		createUser(t, db, 1, "solo")
-		_, err := db.ExecContext(ctx, "INSERT INTO likes (from_user_id, to_user_id) VALUES (1, 1)")
-		assertPGCode(t, err, "23514")
-	})
-
-	t.Run("likes: FK to users", func(t *testing.T) {
-		resetTables(t, db)
-		createUser(t, db, 1, "a")
-		_, err := db.ExecContext(ctx, "INSERT INTO likes (from_user_id, to_user_id) VALUES (1, 999999)")
-		assertPGCode(t, err, "23503")
-	})
-
-	t.Run("pair_blocks: CHECK canonical order", func(t *testing.T) {
-		resetTables(t, db)
-		createUser(t, db, 1, "a")
-		createUser(t, db, 2, "b")
-		_, err := db.ExecContext(ctx, "INSERT INTO pair_blocks (first_user_id, second_user_id) VALUES (2, 1)")
-		assertPGCode(t, err, "23514")
-	})
 
 	t.Run("interaction_pairs: CHECK canonical order", func(t *testing.T) {
 		resetTables(t, db)

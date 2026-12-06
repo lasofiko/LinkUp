@@ -41,7 +41,7 @@ func testDB(t *testing.T) *sql.DB {
 func resetTables(t *testing.T, db *sql.DB) {
 	t.Helper()
 	if _, err := db.ExecContext(context.Background(),
-		"TRUNCATE reactions, interaction_pairs, likes, pair_blocks, matches, profile_interests, profiles, users RESTART IDENTITY CASCADE"); err != nil {
+		"TRUNCATE reactions, interaction_pairs, matches, profile_interests, profiles, users RESTART IDENTITY CASCADE"); err != nil {
 		t.Fatalf("reset tables: %v", err)
 	}
 }

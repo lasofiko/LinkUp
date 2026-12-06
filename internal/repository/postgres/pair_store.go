@@ -11,16 +11,22 @@ import (
 
 var ErrStateWithoutPair = errors.New("state has no pair")
 
-// PairStore — PostgreSQL-реализация interaction.Store и протокола
-// PairCommander (тот же протокол защиты пары, что у memory.PairStore).
+// PairStore — PostgreSQL-реализация interaction.Store и interaction.Commander.
 //
-// Каждая команда над парой (лайк, отзыв лайка, блокировка) выполняется
-// в одной транзакции, которая первым действием берёт транзакционную
-// advisory-блокировку pg_advisory_xact_lock(first_user_id, second_user_id)
-// по каноническому ключу пары. Блокировка снимается при COMMIT/ROLLBACK,
-// поэтому команды над одной парой сериализуются. Порядок захвата всегда
-// одинаковый и вторая блокировка пары в транзакции не берётся, поэтому
-// deadlock исключён по построению.
+// Протокол пары: каждая команда над парой (лайк, отзыв лайка, блокировка)
+// выполняется в одной транзакции:
+//  1. INSERT INTO interaction_pairs ... ON CONFLICT DO NOTHING — строка пары
+//     создаётся при первой команде;
+//  2. SELECT ... FOR UPDATE — строка пары блокируется, поэтому команды над
+//     одной парой сериализуются;
+//  3. чтение актуальных реакций и match уже под блокировкой;
+//  4. проверки и изменения (diff реакций, blocked, match, match_id);
+//  5. Commit.
+//
+// Блокировка строки снимается при COMMIT/ROLLBACK. Транзакция захватывает
+// ровно одну строку пары, поэтому deadlock исключён по построению.
+// Ошибки запросов классифицируются через mapError (repository.ErrTemporary),
+// ошибка COMMIT — через mapCommitError (repository.ErrCommitUnknown).
 type PairStore struct {
 	db *sql.DB
 }
@@ -29,7 +35,10 @@ func NewPairStore(db *sql.DB) *PairStore {
 	return &PairStore{db: db}
 }
 
-var _ interaction.Store = (*PairStore)(nil)
+var (
+	_ interaction.Store     = (*PairStore)(nil)
+	_ interaction.Commander = (*PairStore)(nil)
+)
 
 // querier покрывает и пул, и транзакцию, чтобы чтение состояния пары
 // работало одинаково внутри и вне транзакции.
@@ -46,62 +55,88 @@ func (s *PairStore) Load(ctx context.Context, pair interaction.Pair) (interactio
 	return state, found, nil
 }
 
+// loadState читает состояние пары: строку interaction_pairs, направленные
+// реакции и сохранённый match. found=false, если строки пары ещё нет.
 func loadState(ctx context.Context, q querier, pair interaction.Pair) (interaction.State, bool, error) {
-	var firstLikes, secondLikes, blocked bool
+	first, second := int64(pair.FirstUserID), int64(pair.SecondUserID)
+
+	var (
+		blocked     bool
+		matchID     sql.NullInt64
+		matchActive bool
+	)
 	err := q.QueryRowContext(ctx, `
-		SELECT
-			EXISTS (SELECT 1 FROM likes WHERE from_user_id = $1 AND to_user_id = $2),
-			EXISTS (SELECT 1 FROM likes WHERE from_user_id = $2 AND to_user_id = $1),
-			EXISTS (SELECT 1 FROM pair_blocks WHERE first_user_id = $1 AND second_user_id = $2)`,
-		int64(pair.FirstUserID), int64(pair.SecondUserID)).
-		Scan(&firstLikes, &secondLikes, &blocked)
+		SELECT p.blocked, p.match_id, COALESCE(m.is_active, FALSE)
+		FROM interaction_pairs p
+		LEFT JOIN matches m ON m.id = p.match_id
+		WHERE p.first_user_id = $1 AND p.second_user_id = $2`,
+		first, second).Scan(&blocked, &matchID, &matchActive)
+	if errors.Is(err, sql.ErrNoRows) {
+		return interaction.State{}, false, nil
+	}
 	if err != nil {
 		return interaction.State{}, false, fmt.Errorf("load pair %v: %w", pair, err)
 	}
-	if !firstLikes && !secondLikes && !blocked {
-		return interaction.State{}, false, nil
+
+	var firstLikes, secondLikes bool
+	if err := q.QueryRowContext(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM reactions WHERE from_user_id = $1 AND to_user_id = $2),
+			EXISTS (SELECT 1 FROM reactions WHERE from_user_id = $2 AND to_user_id = $1)`,
+		first, second).Scan(&firstLikes, &secondLikes); err != nil {
+		return interaction.State{}, false, fmt.Errorf("load reactions %v: %w", pair, err)
 	}
-	return interaction.State{
+
+	state := interaction.State{
 		Pair:             pair,
 		FirstLikesSecond: firstLikes,
 		SecondLikesFirst: secondLikes,
 		Blocked:          blocked,
-	}, true, nil
+		MatchActive:      matchActive,
+	}
+	if matchID.Valid {
+		state.MatchID = matchID.Int64
+	}
+	return state, true, nil
 }
 
-// Save сохраняет полное состояние пары одной транзакцией под блокировкой пары.
+// Save сохраняет полное состояние пары одной транзакцией по протоколу пары.
 // Частичная запись при ошибке невозможна: изменения применяются как diff
 // внутри транзакции и откатываются целиком.
 func (s *PairStore) Save(ctx context.Context, state interaction.State) error {
 	if state.Pair == (interaction.Pair{}) {
 		return ErrStateWithoutPair
 	}
-	return s.withPairLock(ctx, state.Pair, func(tx *sql.Tx, prev interaction.State) error {
-		return persistState(ctx, tx, prev, state)
+	return s.withPairTx(ctx, state.Pair, func(tx *sql.Tx, prev interaction.State) error {
+		_, err := persistState(ctx, tx, prev, state)
+		return err
 	})
 }
 
-// Update — атомарное read-modify-write состояния пары (протокол
-// PairCommander): блокировка пары, чтение, apply, запись diff — всё
-// в одной транзакции. Ошибка apply или записи откатывает транзакцию
-// полностью.
+// Update — атомарное read-modify-write состояния пары (interaction.Commander):
+// протокол пары, apply над актуальным состоянием, запись diff — всё в одной
+// транзакции. Ошибка apply или записи откатывает транзакцию полностью.
+// Возвращается сохранённое состояние, включая ID созданного match.
 func (s *PairStore) Update(
 	ctx context.Context,
 	pair interaction.Pair,
 	apply func(interaction.State) (interaction.State, bool, error),
 ) (interaction.State, error) {
 	var result interaction.State
-	err := s.withPairLock(ctx, pair, func(tx *sql.Tx, prev interaction.State) error {
+	err := s.withPairTx(ctx, pair, func(tx *sql.Tx, prev interaction.State) error {
 		next, changed, err := apply(prev)
 		if err != nil {
 			return err
 		}
-		if changed {
-			if err := persistState(ctx, tx, prev, next); err != nil {
-				return err
-			}
+		if !changed {
+			result = next
+			return nil
 		}
-		result = next
+		saved, err := persistState(ctx, tx, prev, next)
+		if err != nil {
+			return err
+		}
+		result = saved
 		return nil
 	})
 	if err != nil {
@@ -123,12 +158,15 @@ func (s *PairStore) Block(ctx context.Context, pair interaction.Pair) (interacti
 	})
 }
 
-// MatchStatus читает состояние match пары: существует ли строка и активна ли.
-// Нужен для проверки транзакционной связки «реакция + match» в тестах.
+// MatchStatus читает состояние сохранённого match пары: существует ли он
+// и активен ли. Нужен для проверки транзакционной связки «реакция + match»
+// в тестах.
 func (s *PairStore) MatchStatus(ctx context.Context, pair interaction.Pair) (active bool, found bool, err error) {
 	err = s.db.QueryRowContext(ctx, `
-		SELECT is_active FROM matches
-		WHERE first_user_id = $1 AND second_user_id = $2`,
+		SELECT m.is_active
+		FROM interaction_pairs p
+		JOIN matches m ON m.id = p.match_id
+		WHERE p.first_user_id = $1 AND p.second_user_id = $2`,
 		int64(pair.FirstUserID), int64(pair.SecondUserID)).Scan(&active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, nil
@@ -139,10 +177,12 @@ func (s *PairStore) MatchStatus(ctx context.Context, pair interaction.Pair) (act
 	return active, true, nil
 }
 
-// withPairLock открывает транзакцию, берёт advisory-блокировку пары
-// и читает текущее состояние. fn выполняется под блокировкой; её ошибка
-// или ошибка COMMIT откатывает все изменения.
-func (s *PairStore) withPairLock(ctx context.Context, pair interaction.Pair, fn func(tx *sql.Tx, prev interaction.State) error) error {
+// withPairTx выполняет fn по протоколу пары: создание строки, FOR UPDATE,
+// чтение актуального состояния. Ошибка fn или COMMIT откатывает все
+// изменения, включая создание строки пары.
+func (s *PairStore) withPairTx(ctx context.Context, pair interaction.Pair, fn func(tx *sql.Tx, prev interaction.State) error) error {
+	first, second := int64(pair.FirstUserID), int64(pair.SecondUserID)
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return mapError(fmt.Errorf("begin tx: %w", err))
@@ -150,87 +190,128 @@ func (s *PairStore) withPairLock(ctx context.Context, pair interaction.Pair, fn 
 	// После Commit Rollback возвращает sql.ErrTxDone — это ожидаемо.
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx,
-		"SELECT pg_advisory_xact_lock($1, $2)",
-		int64(pair.FirstUserID), int64(pair.SecondUserID)); err != nil {
-		return mapError(fmt.Errorf("lock pair %v: %w", pair, err))
+	// Шаг 1: создание строки пары — якорь для блокировки и внешних ключей.
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO interaction_pairs (first_user_id, second_user_id)
+		VALUES ($1, $2)
+		ON CONFLICT (first_user_id, second_user_id) DO NOTHING`,
+		first, second); err != nil {
+		return mapError(fmt.Errorf("create pair %v: %w", pair, err))
 	}
 
-	prev, found, err := loadState(ctx, tx, pair)
+	// Шаг 2: блокировка строки пары. Конкурентная команда той же пары ждёт
+	// здесь завершения текущей транзакции.
+	if err := lockPair(ctx, tx, pair); err != nil {
+		return mapError(err)
+	}
+
+	// Шаг 3: актуальное состояние читается уже под блокировкой.
+	prev, _, err := loadState(ctx, tx, pair)
 	if err != nil {
 		return mapError(err)
 	}
-	if !found {
-		prev = interaction.State{}
-	}
 
+	// Шаг 4: проверки и изменения. Доменные ошибки apply проходят как есть.
 	if err := fn(tx, prev); err != nil {
 		return err
 	}
+
+	// Шаг 5: commit. Его ошибка — отдельная категория: исход неизвестен.
 	if err := tx.Commit(); err != nil {
-		return mapCommitError(fmt.Errorf("commit tx: %w", err))
+		return mapCommitError(fmt.Errorf("commit pair %v: %w", pair, err))
 	}
 	return nil
 }
 
-// persistState применяет diff prev -> next внутри транзакции:
-// снятые направленные лайки удаляются, новые вставляются; реакция второй
-// стороны не затрагивается, потому что diff меняет только изменившиеся
-// направления. Блокировка только добавляется (снятия в модели нет).
-// Match активируется при взаимности и деактивируется иначе — той же
-// транзакцией, что и изменение реакции.
-func persistState(ctx context.Context, tx querier, prev, next interaction.State) error {
-	first, second := int64(next.Pair.FirstUserID), int64(next.Pair.SecondUserID)
-
-	if err := syncLike(ctx, tx, first, second, prev.FirstLikesSecond, next.FirstLikesSecond); err != nil {
-		return err
+// lockPair берёт блокировку строки пары (SELECT ... FOR UPDATE). Строка
+// гарантированно существует: создана шагом 1 протокола.
+func lockPair(ctx context.Context, tx *sql.Tx, pair interaction.Pair) error {
+	var one int
+	err := tx.QueryRowContext(ctx, `
+		SELECT 1 FROM interaction_pairs
+		WHERE first_user_id = $1 AND second_user_id = $2
+		FOR UPDATE`,
+		int64(pair.FirstUserID), int64(pair.SecondUserID)).Scan(&one)
+	if err != nil {
+		return fmt.Errorf("lock pair %v: %w", pair, err)
 	}
-	if err := syncLike(ctx, tx, second, first, prev.SecondLikesFirst, next.SecondLikesFirst); err != nil {
-		return err
+	return nil
+}
+
+// persistState применяет diff prev -> next внутри транзакции и возвращает
+// сохранённое состояние: снятые направленные реакции удаляются, новые
+// вставляются; реакция второй стороны не затрагивается, потому что diff
+// меняет только изменившиеся направления. Блокировка только добавляется
+// (снятия в модели нет). Match активируется при взаимности и деактивируется
+// иначе — той же транзакцией, что и изменение реакции; ID сохранённого
+// match записывается в interaction_pairs.match_id и возвращается
+// в сохранённом состоянии.
+func persistState(ctx context.Context, tx *sql.Tx, prev, next interaction.State) (interaction.State, error) {
+	first, second := int64(next.Pair.FirstUserID), int64(next.Pair.SecondUserID)
+	saved := next
+
+	if err := syncReaction(ctx, tx, first, second, prev.FirstLikesSecond, next.FirstLikesSecond); err != nil {
+		return interaction.State{}, err
+	}
+	if err := syncReaction(ctx, tx, second, first, prev.SecondLikesFirst, next.SecondLikesFirst); err != nil {
+		return interaction.State{}, err
 	}
 
 	if !prev.Blocked && next.Blocked {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO pair_blocks (first_user_id, second_user_id)
-			VALUES ($1, $2)
-			ON CONFLICT (first_user_id, second_user_id) DO NOTHING`,
+			UPDATE interaction_pairs
+			SET blocked = TRUE, updated_at = now()
+			WHERE first_user_id = $1 AND second_user_id = $2`,
 			first, second); err != nil {
-			return mapError(fmt.Errorf("insert pair block %v: %w", next.Pair, err))
+			return interaction.State{}, mapError(fmt.Errorf("block pair %v: %w", next.Pair, err))
 		}
 	}
 
 	if next.IsMutual() {
-		if _, err := tx.ExecContext(ctx, `
+		// Повторная взаимность реактивирует ту же строку match: ID стабилен.
+		var matchID int64
+		if err := tx.QueryRowContext(ctx, `
 			INSERT INTO matches (first_user_id, second_user_id, is_active)
 			VALUES ($1, $2, TRUE)
 			ON CONFLICT (first_user_id, second_user_id)
-			DO UPDATE SET is_active = TRUE, updated_at = now()`,
-			first, second); err != nil {
-			return mapError(fmt.Errorf("activate match %v: %w", next.Pair, err))
+			DO UPDATE SET is_active = TRUE, updated_at = now()
+			RETURNING id`,
+			first, second).Scan(&matchID); err != nil {
+			return interaction.State{}, mapError(fmt.Errorf("activate match %v: %w", next.Pair, err))
 		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE interaction_pairs
+			SET match_id = $3, updated_at = now()
+			WHERE first_user_id = $1 AND second_user_id = $2`,
+			first, second, matchID); err != nil {
+			return interaction.State{}, mapError(fmt.Errorf("link match %v: %w", next.Pair, err))
+		}
+		saved.MatchID = matchID
+		saved.MatchActive = true
 	} else {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE matches
 			SET is_active = FALSE, updated_at = now()
 			WHERE first_user_id = $1 AND second_user_id = $2 AND is_active`,
 			first, second); err != nil {
-			return mapError(fmt.Errorf("deactivate match %v: %w", next.Pair, err))
+			return interaction.State{}, mapError(fmt.Errorf("deactivate match %v: %w", next.Pair, err))
 		}
+		saved.MatchActive = false
 	}
-	return nil
+	return saved, nil
 }
 
-func syncLike(ctx context.Context, q querier, from, to int64, had, has bool) error {
+func syncReaction(ctx context.Context, q querier, from, to int64, had, has bool) error {
 	switch {
 	case had && !has:
 		if _, err := q.ExecContext(ctx,
-			"DELETE FROM likes WHERE from_user_id = $1 AND to_user_id = $2", from, to); err != nil {
-			return mapError(fmt.Errorf("delete like %d->%d: %w", from, to, err))
+			"DELETE FROM reactions WHERE from_user_id = $1 AND to_user_id = $2", from, to); err != nil {
+			return mapError(fmt.Errorf("delete reaction %d->%d: %w", from, to, err))
 		}
 	case !had && has:
 		if _, err := q.ExecContext(ctx,
-			"INSERT INTO likes (from_user_id, to_user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", from, to); err != nil {
-			return mapError(fmt.Errorf("insert like %d->%d: %w", from, to, err))
+			"INSERT INTO reactions (from_user_id, to_user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", from, to); err != nil {
+			return mapError(fmt.Errorf("insert reaction %d->%d: %w", from, to, err))
 		}
 	}
 	return nil
