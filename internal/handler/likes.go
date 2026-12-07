@@ -4,16 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"net"
-	"net/http"
-	"strconv"
-
 	"github.com/lasofiko/LinkUp/internal/domain"
 	"github.com/lasofiko/LinkUp/internal/interaction"
 	"github.com/lasofiko/LinkUp/internal/profileclient"
 	"github.com/lasofiko/LinkUp/internal/repository/memory"
 	"github.com/lasofiko/LinkUp/internal/usecase"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
 )
 
 type currentUserIDKey struct{}
@@ -81,12 +80,14 @@ func writeHandlerError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, "pair_blocked", "pair is blocked")
 	case errors.Is(err, usecase.ErrReactionUnavailable):
 		writeError(w, http.StatusForbidden, "reaction_unavailable", "reaction is unavailable")
-	case errors.Is(err, domain.ErrUserNotFound), errors.Is(err, memory.ErrUserNotFound), errors.Is(err, domain.ErrProfileNotFound):
+	case errors.Is(err, domain.ErrUserNotFound), errors.Is(err, domain.ErrProfileNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "required user or profile was not found")
 	case errors.Is(err, interaction.ErrSameUser):
 		writeError(w, http.StatusConflict, "invalid_transition", "cannot interact with yourself")
 	case errors.Is(err, profileclient.ErrTimeout):
 		writeError(w, http.StatusGatewayTimeout, "dependency_timeout", "profile service timed out")
+	case errors.Is(err, domain.ErrUserNotFound), errors.Is(err, memory.ErrUserNotFound), errors.Is(err, domain.ErrProfileNotFound):
+		writeError(w, http.StatusNotFound, "not_found", "required user or profile was not found")
 	case errors.Is(err, profileclient.ErrDependency):
 		var netErr net.Error
 		if errors.As(err, &netErr) && netErr.Timeout() {

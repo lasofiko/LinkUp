@@ -37,7 +37,6 @@ func run() error {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
 
-	// Контекст отменяется по SIGINT/SIGTERM — сигнал к graceful shutdown.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -53,8 +52,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	// Пул PostgreSQL закрывается один раз при выходе из run(),
-	// после остановки HTTP-сервера.
 	defer closeStore()
 
 	profileClient, err := profileclient.NewClient(
@@ -155,18 +152,11 @@ var demoProfiles = []domain.Profile{
 	{UserID: 5, City: "Moscow", Available: true},
 }
 
-// pairCommands — полный набор операций хранилища пар, нужный серверу:
-// чтение/запись состояния (interaction.Store) и команда блокировки.
-// Его реализуют и memory.PairStore, и postgres.PairStore.
 type pairCommands interface {
 	interaction.Store
 	usecase.BlockStore
 }
 
-// newPairStore возвращает хранилище пар согласно конфигурации:
-// in-memory (по умолчанию) или PostgreSQL с применением миграций
-// и фикстурой демо-пользователей. closeStore закрывает пул соединений
-// при shutdown (для memory — no-op).
 func newPairStore(ctx context.Context, cfg config.Config, logger *slog.Logger) (pairCommands, func(), error) {
 	if cfg.Store.Backend != "postgres" {
 		return memory.NewPairStore(), func() {}, nil
