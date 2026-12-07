@@ -16,7 +16,7 @@ type DiscoveryFixture struct {
 	err      error
 }
 
-func (m *DiscoveryFixture) Discover(ctx context.Context, userID int) ([]domain.Profile, error) {
+func (m *DiscoveryFixture) Discover(_ context.Context, _ int) ([]domain.Profile, error) {
 	return m.profiles, m.err
 }
 
@@ -31,6 +31,7 @@ func TestDiscoveryHandler(t *testing.T) {
 		name           string
 		userID         int
 		query          string
+		serviceErr     error
 		expectedStatus int
 		checkResponse  func(t *testing.T, body string)
 	}{
@@ -42,7 +43,7 @@ func TestDiscoveryHandler(t *testing.T) {
 			checkResponse: func(t *testing.T, body string) {
 				var resp handler.DiscoveryResponse
 				if err := json.Unmarshal([]byte(body), &resp); err != nil {
-					t.Fatalf("failed to parse a response: %v", err)
+					t.Fatalf("failed to parse response: %v", err)
 				}
 				if len(resp.Items) != 2 {
 					t.Errorf("expected 2 items, got %d", len(resp.Items))
@@ -60,14 +61,13 @@ func TestDiscoveryHandler(t *testing.T) {
 			checkResponse: func(t *testing.T, body string) {
 				var resp handler.DiscoveryResponse
 				if err := json.Unmarshal([]byte(body), &resp); err != nil {
-					t.Fatalf("failed to parse a response: %v", err)
+					t.Fatalf("failed to parse response: %v", err)
 				}
-
 				if len(resp.Items) != 2 {
 					t.Errorf("expected 2 items matching 'Chess', got %d", len(resp.Items))
 				}
 				if resp.Items[0].UserID != 2 || resp.Items[1].UserID != 4 {
-					t.Errorf("unexpected matched user IDs: %v", resp.Items)
+					t.Errorf("unexpected matched user IDs: %+v", resp.Items)
 				}
 			},
 		},
@@ -96,9 +96,27 @@ func TestDiscoveryHandler(t *testing.T) {
 			expectedStatus: http.StatusBadRequest,
 		},
 		{
+			name:           "error: empty parameter values",
+			userID:         1,
+			query:          "?limit=",
+			expectedStatus: http.StatusBadRequest,
+		},
+		{
+			name:           "error: empty interest value",
+			userID:         1,
+			query:          "?interest=%20%20",
+			expectedStatus: http.StatusBadRequest,
+		},
+		{
 			name:           "error: invalid limit out of range",
 			userID:         1,
 			query:          "?limit=100",
+			expectedStatus: http.StatusBadRequest,
+		},
+		{
+			name:           "error: limit overflow",
+			userID:         1,
+			query:          "?limit=99999999999999999999999",
 			expectedStatus: http.StatusBadRequest,
 		},
 		{
@@ -107,18 +125,23 @@ func TestDiscoveryHandler(t *testing.T) {
 			query:          "",
 			expectedStatus: http.StatusBadRequest,
 		},
+		{
+			name:           "error: missing profile returns 404",
+			userID:         999,
+			query:          "",
+			serviceErr:     domain.ErrProfileNotFound,
+			expectedStatus: http.StatusNotFound,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			disc := &DiscoveryFixture{profiles: mockProfiles, err: nil}
+			disc := &DiscoveryFixture{profiles: mockProfiles, err: tt.serviceErr}
 			handlerFunc := handler.DiscoveryHandler(disc)
 
 			req := httptest.NewRequest(http.MethodGet, "/v1/me/discovery"+tt.query, nil)
-
 			if tt.userID > 0 {
-				ctx := context.WithValue(req.Context(), handler.CtxKeyUserID, tt.userID)
-				req = req.WithContext(ctx)
+				req = req.WithContext(handler.WithCurrentUserID(req.Context(), tt.userID))
 			}
 
 			rec := httptest.NewRecorder()
@@ -133,4 +156,59 @@ func TestDiscoveryHandler(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDiscoveryHandler_WithMiddlewareAndRouter(t *testing.T) {
+	mockProfiles := []domain.Profile{
+		{UserID: 2, City: "msk", Interests: []domain.Interest{"go", "chess"}},
+		{UserID: 3, City: "spb", Interests: []domain.Interest{"music"}},
+	}
+	disc := &DiscoveryFixture{profiles: mockProfiles, err: nil}
+
+	mux := http.NewServeMux()
+	mux.Handle("GET /v1/me/discovery", handler.DiscoveryHandler(disc))
+	srv := handler.IdentityMiddleware(mux)
+
+	t.Run("valid X-Demo-User returns 200 through middleware and mux", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/v1/me/discovery?interest=go", nil)
+		req.Header.Set(handler.DemoUserHeader, "1")
+
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d (body: %s)", rec.Code, rec.Body.String())
+		}
+
+		var resp handler.DiscoveryResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("failed to parse response: %v", err)
+		}
+		if len(resp.Items) != 1 || resp.Items[0].UserID != 2 {
+			t.Errorf("expected user 2 in items, got %+v", resp.Items)
+		}
+	})
+
+	t.Run("missing X-Demo-User header is rejected with 400", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/v1/me/discovery", nil)
+
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request, got %d (body: %s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("invalid X-Demo-User header is rejected with 400", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/v1/me/discovery", nil)
+		req.Header.Set(handler.DemoUserHeader, "0")
+
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request, got %d (body: %s)", rec.Code, rec.Body.String())
+		}
+	})
 }
