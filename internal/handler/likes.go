@@ -71,11 +71,22 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
+	if recorder, ok := w.(*captureWriter); ok {
+		recorder.code = code
+	}
 	writeJSON(w, status, ErrorResponse{Code: code, Message: message})
 }
 
 func writeHandlerError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, domain.ErrNotReady):
+		writeError(w, http.StatusServiceUnavailable, "not_ready", "backend is not ready")
+	case errors.Is(err, domain.ErrOverloaded):
+		writeError(w, http.StatusServiceUnavailable, "overloaded", "request queue is full")
+	case errors.Is(err, domain.ErrCommitUnconfirmed):
+		writeError(w, http.StatusServiceUnavailable, "commit_unconfirmed", "commit outcome is unknown; check current state")
+	case errors.Is(err, domain.ErrTransactionRetryable):
+		writeError(w, http.StatusServiceUnavailable, "transaction_retryable", "transaction failed; retry the request")
 	case errors.Is(err, usecase.ErrInvalidBlockID), errors.Is(err, usecase.ErrInvalidUnlikeID), errors.Is(err, interaction.ErrInvalidPair), errors.Is(err, domain.ErrInvalidProfileEdit):
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
 	case errors.Is(err, usecase.ErrPairBlocked):

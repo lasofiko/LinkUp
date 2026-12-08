@@ -88,8 +88,8 @@ func loadState(ctx context.Context, q querier, pair interaction.Pair) (interacti
 }
 
 // Save сохраняет полное состояние пары одной транзакцией под блокировкой пары.
-// Частичная запись при ошибке невозможна: изменения применяются как diff
-// внутри транзакции и откатываются целиком.
+// Изменения применяются как diff внутри транзакции. При неподтверждённом
+// COMMIT нужно перечитать состояние: результат может быть уже сохранён.
 func (s *PairStore) Save(state interaction.State) error {
 	if state.Pair == (interaction.Pair{}) {
 		return ErrStateWithoutPair
@@ -108,8 +108,7 @@ func (s *PairStore) Save(state interaction.State) error {
 
 // Update — атомарное read-modify-write состояния пары (протокол
 // PairCommander): блокировка пары, чтение, apply, запись diff — всё
-// в одной транзакции. Ошибка apply или записи откатывает транзакцию
-// полностью.
+// в одной транзакции. Ошибка apply или записи до COMMIT отменяет транзакцию.
 func (s *PairStore) Update(
 	ctx context.Context,
 	pair interaction.Pair,
@@ -163,9 +162,10 @@ func (s *PairStore) MatchStatus(ctx context.Context, pair interaction.Pair) (act
 }
 
 // withPairLock открывает транзакцию, берёт advisory-блокировку пары
-// и читает текущее состояние. fn выполняется под блокировкой; её ошибка
-// или ошибка COMMIT откатывает все изменения.
-func (s *PairStore) withPairLock(ctx context.Context, pair interaction.Pair, fn func(tx pgx.Tx, prev interaction.State) error) error {
+// и читает текущее состояние. При неизвестном результате COMMIT нельзя
+// гарантировать откат: вызывающая сторона должна перечитать состояние.
+func (s *PairStore) withPairLock(ctx context.Context, pair interaction.Pair, fn func(tx pgx.Tx, prev interaction.State) error) (err error) {
+	defer func() { err = transactionError(err, false) }()
 	if err := interaction.ValidatePair(pair); err != nil {
 		return err
 	}
@@ -199,7 +199,7 @@ func (s *PairStore) withPairLock(ctx context.Context, pair interaction.Pair, fn 
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit tx: %w", err)
+		return fmt.Errorf("commit tx: %w", transactionError(err, true))
 	}
 	return nil
 }

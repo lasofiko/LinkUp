@@ -57,8 +57,8 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Race tests
-        run: go test -race ./...
+      - name: Race and MVP acceptance (PostgreSQL + RPC)
+        run: make accept-mvp
 
       - name: Lint
         uses: golangci/golangci-lint-action@v8

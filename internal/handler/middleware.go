@@ -76,6 +76,7 @@ func TimeoutMiddleware(timeout time.Duration) func(http.Handler) http.Handler {
 type captureWriter struct {
 	http.ResponseWriter
 	status int
+	code   string
 }
 
 func (w *captureWriter) WriteHeader(status int) {
@@ -113,6 +114,9 @@ func LoggingMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 				slog.String("path", r.URL.Path),
 				slog.Int("status", status),
 				slog.Duration("duration", time.Since(start)),
+			}
+			if recorder.code != "" {
+				attrs = append(attrs, slog.String("error_code", recorder.code))
 			}
 
 			if status >= http.StatusInternalServerError {
