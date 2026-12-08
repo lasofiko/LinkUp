@@ -16,12 +16,14 @@ import (
 )
 
 type pgFixture struct {
-	pool    *pgxpool.Pool
-	store   *PairStore
-	react   *usecase.ReactService
-	unlikes *usecase.UnlikeService
-	blocks  *usecase.BlockService
-	pair    interaction.Pair
+	pool     *pgxpool.Pool
+	store    *PairStore
+	users    *memory.UserRepository
+	profiles *memory.Profiles
+	react    *usecase.ReactService
+	unlikes  *usecase.UnlikeService
+	blocks   *usecase.BlockService
+	pair     interaction.Pair
 }
 
 // newPGFixture поднимает реальный стек команды: сервисы usecase поверх
@@ -39,7 +41,7 @@ func newPGFixture(t *testing.T, ids ...int) pgFixture {
 			t.Fatalf("memory user %d: %v", id, err)
 		}
 		createUser(t, pool, id, fmt.Sprintf("user%d", id))
-		profiles = append(profiles, domain.Profile{UserID: id, Available: true})
+		profiles = append(profiles, domain.Profile{UserID: id, City: "Moscow", Available: true, Interests: []domain.Interest{"Go"}})
 	}
 
 	store := NewPairStore(pool)
@@ -49,12 +51,14 @@ func newPGFixture(t *testing.T, ids ...int) pgFixture {
 		t.Fatalf("pair: %v", err)
 	}
 	return pgFixture{
-		pool:    pool,
-		store:   store,
-		react:   usecase.NewReactService(users, profileStore, store),
-		unlikes: usecase.NewUnlikeService(users, store),
-		blocks:  usecase.NewBlockService(users, store),
-		pair:    pair,
+		pool:     pool,
+		store:    store,
+		users:    users,
+		profiles: profileStore,
+		react:    usecase.NewReactService(users, profileStore, store),
+		unlikes:  usecase.NewUnlikeService(users, store),
+		blocks:   usecase.NewBlockService(users, store),
+		pair:     pair,
 	}
 }
 
@@ -199,7 +203,7 @@ func TestPGUnlikeRollbackOnMatchUpdateFailure(t *testing.T) {
 		CREATE OR REPLACE FUNCTION fail_match_update() RETURNS trigger AS $$
 		BEGIN
 			RAISE EXCEPTION 'injected failure: match update failed';
-		END $$ LANGUAGE plpgsql`); err != nil {
+		END; $$ LANGUAGE plpgsql`); err != nil {
 		t.Fatalf("create trigger function: %v", err)
 	}
 	if _, err := f.pool.Exec(ctx, `

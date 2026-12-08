@@ -1,0 +1,340 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/lasofiko/LinkUp/internal/handler"
+	"github.com/lasofiko/LinkUp/internal/profilemock"
+	"github.com/lasofiko/LinkUp/internal/ranking"
+	"github.com/lasofiko/LinkUp/internal/repository/postgres"
+)
+
+type acceptLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *acceptLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *acceptLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func (l *acceptLog) hasIncident(id string) bool {
+	for _, line := range strings.Split(l.String(), "\n") {
+		var record struct {
+			RequestID string `json:"request_id"`
+			Status    int    `json:"status"`
+			ErrorCode string `json:"error_code"`
+		}
+		if json.Unmarshal([]byte(line), &record) == nil && record.RequestID == id && record.Status == 503 && record.ErrorCode == "not_ready" {
+			return true
+		}
+	}
+	return false
+}
+
+type api struct {
+	t      *testing.T
+	base   string
+	client *http.Client
+}
+
+func (a api) call(method, path string, actor int, body string, want int, result any) string {
+	a.t.Helper()
+	req, err := http.NewRequest(method, a.base+path, strings.NewReader(body))
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	if actor != 0 {
+		req.Header.Set(handler.DemoUserHeader, strconv.Itoa(actor))
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := a.client.Do(req)
+	if err != nil {
+		a.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	id := resp.Header.Get(handler.RequestIDHeader)
+	if resp.StatusCode != want || id == "" {
+		a.t.Fatalf("%s %s actor=%d: status=%d want=%d request_id=%s body=%s", method, path, actor, resp.StatusCode, want, id, data)
+	}
+	if result != nil {
+		if err := json.Unmarshal(data, result); err != nil {
+			a.t.Fatalf("%s: %v", data, err)
+		}
+	}
+	return id
+}
+
+func (a api) pair(method, route string, actor, target int) handler.PairResponse {
+	a.t.Helper()
+	var result handler.PairResponse
+	a.call(method, fmt.Sprintf("/v1/me/%s/%d", route, target), actor, "", 200, &result)
+	if result.TargetID != target {
+		a.t.Fatalf("wrong pair: %+v", result)
+	}
+	return result
+}
+
+func (a api) failure(method, path string, actor int, body string, status int, code string) string {
+	a.t.Helper()
+	var result handler.ErrorResponse
+	id := a.call(method, path, actor, body, status, &result)
+	if result.Code != code {
+		a.t.Fatalf("%s: %+v, want %s", path, result, code)
+	}
+	return id
+}
+
+func (a api) visible(actor, target int, want bool) {
+	a.t.Helper()
+	var result handler.DiscoveryResponse
+	a.call(http.MethodGet, "/v1/me/discovery", actor, "", 200, &result)
+	found := false
+	for _, item := range result.Items {
+		if item.UserID == target {
+			found = true
+		}
+	}
+	if found != want {
+		a.t.Fatalf("discovery actor=%d target=%d visible=%v want=%v", actor, target, found, want)
+	}
+}
+
+func assertMatch(t *testing.T, p handler.PairResponse, want string) {
+	t.Helper()
+	if !p.Mutual || p.Blocked || p.MatchID == nil || *p.MatchID != want || !p.Liked || !p.LikedBy {
+		t.Fatalf("match: %+v, want %s", p, want)
+	}
+}
+
+// An isolated schema means the acceptance never truncates an existing DB.
+func acceptanceDB(t *testing.T) (*pgxpool.Pool, *url.URL) {
+	t.Helper()
+	raw := os.Getenv("LINKUP_TEST_DATABASE_URL")
+	if raw == "" {
+		t.Fatal("LINKUP_TEST_DATABASE_URL is required for accept-mvp")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || !strings.HasSuffix(strings.TrimPrefix(u.Path, "/"), "_test") {
+		t.Fatal("acceptance requires a PostgreSQL URL for a database ending in _test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	pool, err := postgres.NewPool(ctx, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := fmt.Sprintf("accept_%d", time.Now().UnixNano())
+	if _, err := pool.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		pool.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := pool.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
+			t.Errorf("cleanup acceptance schema: %v", err)
+		}
+		pool.Close()
+	})
+	query := u.Query()
+	query.Set("search_path", schema)
+	u.RawQuery = query.Encode()
+	return pool, u
+}
+
+func waitReady(t *testing.T, a api) {
+	t.Helper()
+	until := time.Now().Add(10 * time.Second)
+	for {
+		resp, err := a.client.Get(a.base + "/readyz")
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == 200 {
+				return
+			}
+		}
+		if time.Now().After(until) {
+			t.Fatal("backend did not recover readiness")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestAcceptMVP(t *testing.T) {
+	if os.Getenv("LINKUP_ACCEPT_MVP") != "1" {
+		t.Skip("run make accept-mvp for the mandatory PostgreSQL acceptance")
+	}
+	_, dbURL := acceptanceDB(t)
+	// A real network failure to PostgreSQL, restricted to this test backend.
+	port := dbURL.Port()
+	if port == "" {
+		port = "5432"
+	}
+	proxy := newDBProxy(t, net.JoinHostPort(dbURL.Hostname(), port))
+	dbURL.Host = proxy.listener.Addr().String()
+	profile := httptest.NewServer(profilemock.NewHandler())
+	defer profile.Close()
+	rpcServer := startRPC(t, "127.0.0.1:0", ranking.Service{})
+	rankingAddress := rpcServer.Addr().String()
+	cfg := testConfig(t)
+	cfg.Store.Backend = "postgres"
+	cfg.Store.DatabaseURL = dbURL.String()
+	cfg.Store.MigrationsDir = "../../migrations"
+	cfg.ProfileBaseURL = profile.URL
+	cfg.RankingAddress = rankingAddress
+	logs := &acceptLog{}
+	logger := slog.New(slog.NewJSONHandler(logs, nil))
+	start := func() (*appRuntime, *httptest.Server) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		app, err := newApp(ctx, cfg, logger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewServer(app.handler)
+		t.Cleanup(func() {
+			server.Close()
+			app.close()
+		})
+		return app, server
+	}
+	app, server := start()
+	a := api{t: t, base: server.URL, client: &http.Client{Timeout: 5 * time.Second}}
+	waitReady(t, a)
+	a.visible(1, 2, true)
+	first := a.pair(http.MethodPut, "likes", 1, 2)
+	if !first.Liked || first.Mutual || first.MatchID != nil {
+		t.Fatalf("first like: %+v", first)
+	}
+	repeat := a.pair(http.MethodPut, "likes", 1, 2)
+	if repeat != first {
+		t.Fatalf("repeat changed state: %+v", repeat)
+	}
+	other := a.pair(http.MethodPut, "likes", 2, 1)
+	if other.MatchID == nil {
+		t.Fatal("reciprocal like did not create match")
+	}
+	matchID := *other.MatchID
+	assertMatch(t, a.pair(http.MethodGet, "pairs", 1, 2), matchID)
+	assertMatch(t, a.pair(http.MethodGet, "pairs", 2, 1), matchID)
+	a.visible(1, 2, false)
+	a.visible(2, 1, false)
+	removed := a.pair(http.MethodDelete, "likes", 1, 2)
+	if removed.Liked || !removed.LikedBy || removed.Mutual || removed.MatchID != nil {
+		t.Fatalf("unlike: %+v", removed)
+	}
+	a.visible(1, 2, true)
+	assertMatch(t, a.pair(http.MethodPut, "likes", 1, 2), matchID)
+	blocked := a.pair(http.MethodPut, "blocks", 2, 1)
+	if !blocked.Blocked || !blocked.Liked || !blocked.LikedBy || blocked.Mutual || blocked.MatchID != nil {
+		t.Fatalf("block: %+v", blocked)
+	}
+	a.visible(1, 2, false)
+	a.visible(2, 1, false)
+	a.failure(http.MethodDelete, "/v1/me/likes/2", 1, "", 403, "pair_blocked")
+	// Stale card: the recipient blocks after the card is obtained.
+	a.visible(4, 5, true)
+	staleBlock := a.pair(http.MethodPut, "blocks", 5, 4)
+	if !staleBlock.Blocked || staleBlock.Liked || staleBlock.LikedBy {
+		t.Fatalf("stale block: %+v", staleBlock)
+	}
+	a.failure(http.MethodPut, "/v1/me/likes/5", 4, "", 403, "pair_blocked")
+	pair := a.pair(http.MethodGet, "pairs", 4, 5)
+	if !pair.Blocked || pair.Liked || pair.LikedBy || pair.MatchID != nil {
+		t.Fatalf("stale effect: %+v", pair)
+	}
+	a.visible(4, 5, false)
+	a.visible(5, 4, false)
+	// Profile version is read from API, not assumed.
+	var before, after handler.ProfileResponse
+	a.call(http.MethodGet, "/v1/profiles/4", 4, "", 200, &before)
+	edit := fmt.Sprintf(`{"expected_version":%d,"city":"Berlin","interests":["Chess"]}`, before.Version)
+	a.call(http.MethodPut, "/v1/profiles/4", 4, edit, 200, &after)
+	if after.Version != before.Version+1 || after.City != "Berlin" {
+		t.Fatalf("profile edit: %+v", after)
+	}
+	a.failure(http.MethodPut, "/v1/profiles/4", 4, edit, 409, "version_conflict")
+	// Actual DB connection failure and recovery, with correlation via request ID.
+	proxy.setOnline(false)
+	a.failure(http.MethodGet, "/readyz", 0, "", 503, "not_ready")
+	incidentID := a.failure(http.MethodPut, "/v1/me/likes/5", 1, "", 503, "not_ready")
+	a.call(http.MethodGet, "/livez", 0, "", 200, nil)
+	if !logs.hasIncident(incidentID) {
+		t.Fatal("incident missing from request log")
+	}
+	t.Logf("DB incident: HTTP 503 not_ready, readiness 503, request_id=%s", incidentID)
+	proxy.setOnline(true)
+	waitReady(t, a)
+	if got := a.pair(http.MethodGet, "pairs", 1, 5); got.Liked || got.LikedBy {
+		t.Fatal("DB outage changed pair")
+	}
+	// Actual ranking listener failure and restart.
+	if err := rpcServer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a.failure(http.MethodGet, "/readyz", 0, "", 503, "not_ready")
+	a.failure(http.MethodGet, "/v1/me/discovery", 1, "", 503, "not_ready")
+	_ = startRPC(t, rankingAddress, ranking.Service{})
+	waitReady(t, a)
+	// Recreate backend with the same real database; no state reset.
+	server.Close()
+	app.close()
+	_, server = start()
+	a.base = server.URL
+	waitReady(t, a)
+	if got := a.pair(http.MethodGet, "pairs", 1, 2); !got.Blocked || !got.Liked || !got.LikedBy || got.Mutual {
+		t.Fatalf("pair lost after restart: %+v", got)
+	}
+	var saved handler.ProfileResponse
+	a.call(http.MethodGet, "/v1/profiles/4", 4, "", 200, &saved)
+	if saved.Version != after.Version || saved.City != after.City {
+		t.Fatalf("profile lost after restart: %+v", saved)
+	}
+	// Verify the match is a single historical row, not a duplicate after repeat.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	pool, err := postgres.NewPool(ctx, cfg.Store.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var count int
+	var active bool
+	if err := pool.QueryRow(ctx, "SELECT count(*), COALESCE(bool_or(is_active), false) FROM matches WHERE first_user_id=1 AND second_user_id=2").Scan(&count, &active); err != nil || count != 1 || active {
+		t.Fatalf("match rows=%d active=%v err=%v", count, active, err)
+	}
+	t.Logf("MVP complete: match=%s, profile version=%d", matchID, saved.Version)
+}

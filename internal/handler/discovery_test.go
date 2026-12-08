@@ -3,6 +3,7 @@ package handler_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -101,6 +102,10 @@ func TestDiscoveryHandler(t *testing.T) {
 			query:          "?limit=100",
 			expectedStatus: http.StatusBadRequest,
 		},
+		{name: "error: empty limit", userID: 1, query: "?limit=", expectedStatus: http.StatusBadRequest},
+		{name: "error: empty offset", userID: 1, query: "?offset=", expectedStatus: http.StatusBadRequest},
+		{name: "error: empty interest", userID: 1, query: "?interest=%20", expectedStatus: http.StatusBadRequest},
+		{name: "error: malformed query", userID: 1, query: "?limit=%ZZ", expectedStatus: http.StatusBadRequest},
 		{
 			name:           "error: missing user in context",
 			userID:         0,
@@ -117,7 +122,7 @@ func TestDiscoveryHandler(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/v1/me/discovery"+tt.query, nil)
 
 			if tt.userID > 0 {
-				ctx := context.WithValue(req.Context(), handler.CtxKeyUserID, tt.userID)
+				ctx := handler.WithCurrentUserID(req.Context(), tt.userID)
 				req = req.WithContext(ctx)
 			}
 
@@ -130,6 +135,29 @@ func TestDiscoveryHandler(t *testing.T) {
 
 			if tt.checkResponse != nil {
 				tt.checkResponse(t, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestDiscoveryUsesIdentityMiddlewareAndSharedErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"success", nil, http.StatusOK},
+		{"missing profile", fmt.Errorf("lookup: %w", domain.ErrProfileNotFound), http.StatusNotFound},
+		{"timeout", context.DeadlineExceeded, http.StatusGatewayTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := handler.IdentityMiddleware(handler.DiscoveryHandler(&DiscoveryFixture{err: tc.err}))
+			req := httptest.NewRequest(http.MethodGet, "/v1/me/discovery", nil)
+			req.Header.Set(handler.DemoUserHeader, "1")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != tc.status {
+				t.Fatalf("status=%d, want %d, body=%s", w.Code, tc.status, w.Body.String())
 			}
 		})
 	}
