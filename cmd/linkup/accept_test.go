@@ -176,9 +176,9 @@ func acceptanceDB(t *testing.T) (*pgxpool.Pool, *url.URL) {
 
 func waitReady(t *testing.T, a api) {
 	t.Helper()
-	until := time.Now().Add(10*time.Second)
+	until := time.Now().Add(10 * time.Second)
 	for {
-		resp, err := a.client.Get(a.base+"/readyz")
+		resp, err := a.client.Get(a.base + "/readyz")
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == 200 {
@@ -188,7 +188,7 @@ func waitReady(t *testing.T, a api) {
 		if time.Now().After(until) {
 			t.Fatal("backend did not recover readiness")
 		}
-		time.Sleep(50*time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 
