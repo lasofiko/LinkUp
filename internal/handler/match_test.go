@@ -15,6 +15,7 @@ import (
 	"github.com/lasofiko/LinkUp/internal/domain"
 	"github.com/lasofiko/LinkUp/internal/interaction"
 	"github.com/lasofiko/LinkUp/internal/profileclient"
+	"github.com/lasofiko/LinkUp/internal/repository"
 	"github.com/lasofiko/LinkUp/internal/repository/memory"
 	"github.com/lasofiko/LinkUp/internal/usecase"
 )
@@ -55,7 +56,7 @@ func (f *httpReactFixture) GetProfile(_ context.Context, id int) (domain.Profile
 	return p, nil
 }
 
-func (f *httpReactFixture) Load(pair interaction.Pair) (interaction.State, bool, error) {
+func (f *httpReactFixture) Load(_ context.Context, pair interaction.Pair) (interaction.State, bool, error) {
 	if f.loadErr != nil {
 		return interaction.State{}, false, fmt.Errorf("load: %w", f.loadErr)
 	}
@@ -63,7 +64,7 @@ func (f *httpReactFixture) Load(pair interaction.Pair) (interaction.State, bool,
 	return state, ok, nil
 }
 
-func (f *httpReactFixture) Save(state interaction.State) error {
+func (f *httpReactFixture) Save(_ context.Context, state interaction.State) error {
 	f.saves++
 	f.states[state.Pair] = state
 	return nil
@@ -201,6 +202,8 @@ func TestPairHTTPWrappedErrors(t *testing.T) {
 		{"dependency", profileclient.ErrDependency, 502, "dependency_failure"},
 		{"dependency timeout", profileclient.ErrTimeout, 504, "dependency_timeout"},
 		{"typed timeout", fmt.Errorf("%w: %w", profileclient.ErrDependency, &net.DNSError{IsTimeout: true}), 504, "dependency_timeout"},
+		{"temporary storage", fmt.Errorf("load: %w", repository.ErrTemporary), 503, "temporary_failure"},
+		{"commit unknown", fmt.Errorf("commit: %w", repository.ErrCommitUnknown), 500, "commit_outcome_unknown"},
 		{"internal", errors.New("secret storage failure"), 500, "internal_error"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -15,9 +15,7 @@ type Reactions interface {
 	React(ctx context.Context, fromUserID, toUserID int) (interaction.State, error)
 }
 
-type Pairs interface {
-	Load(pair interaction.Pair) (interaction.State, bool, error)
-}
+type Pairs = interaction.Reader
 
 type Blocks interface {
 	Block(ctx context.Context, actorID, targetID int) (interaction.State, error)

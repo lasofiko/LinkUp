@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/jackc/pgx/v5/stdlib"
-
 	"github.com/lasofiko/LinkUp/internal/config"
 	"github.com/lasofiko/LinkUp/internal/domain"
 	"github.com/lasofiko/LinkUp/internal/handler"
@@ -63,31 +61,33 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRu
 	var checkDB func(context.Context) error
 	closeStore := func() {}
 	if cfg.Store.Backend == "postgres" {
-		pool, err := postgres.NewPool(ctx, cfg.Store.DatabaseURL)
+		db, err := postgres.NewDB(ctx, cfg.Store.DatabaseURL, postgres.PoolConfig{
+			MaxOpenConns:    cfg.Store.MaxOpenConns,
+			MaxIdleConns:    cfg.Store.MaxIdleConns,
+			ConnMaxLifetime: cfg.Store.ConnMaxLifetime,
+		})
 		if err != nil {
 			return nil, err
 		}
-		if err := postgres.Migrate(ctx, pool, cfg.Store.MigrationsDir); err != nil {
-			pool.Close()
+		if err := postgres.Migrate(ctx, db, cfg.Store.MigrationsDir); err != nil {
+			_ = db.Close()
 			return nil, err
 		}
-		if err := postgres.SeedUsers(ctx, pool, demoUsers); err != nil {
-			pool.Close()
+		if err := postgres.SeedUsers(ctx, db, demoUsers); err != nil {
+			_ = db.Close()
 			return nil, err
 		}
-		if err := postgres.SeedProfiles(ctx, pool, demoProfiles); err != nil {
-			pool.Close()
+		if err := postgres.SeedProfiles(ctx, db, demoProfiles); err != nil {
+			_ = db.Close()
 			return nil, err
 		}
-		db := stdlib.OpenDBFromPool(pool)
 		profiles = postgres.NewProfileRepository(db)
-		pairs = postgres.NewPairStore(pool)
-		checkDB = pool.Ping
+		pairs = postgres.NewPairStore(db)
+		checkDB = db.PingContext
 		var once sync.Once
 		closeStore = func() {
 			once.Do(func() {
 				_ = db.Close()
-				pool.Close()
 			})
 		}
 	}

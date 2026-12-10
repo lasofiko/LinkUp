@@ -41,7 +41,7 @@ func TestBlockWithoutAndWithMatch(t *testing.T) {
 				t.Fatalf("block: %+v, %v", state, err)
 			}
 			pair, _ := interaction.NewPair(1, 2)
-			stored, found, err := store.Load(pair)
+			stored, found, err := store.Load(ctx, pair)
 			if err != nil || !found || stored != state {
 				t.Fatalf("stored: %+v, %v, %v", stored, found, err)
 			}
@@ -84,7 +84,7 @@ func TestBlockedPairIsHiddenBothWays(t *testing.T) {
 	}
 	for _, id := range []int{1, 2} {
 		other := 3 - id
-		got, err := FilterPairCandidates(id, []domain.Profile{{UserID: other, Available: true}}, store)
+		got, err := FilterPairCandidates(context.Background(), id, []domain.Profile{{UserID: other, Available: true}}, store)
 		if err != nil || len(got) != 0 || got == nil {
 			t.Fatalf("discovery for %d: %#v, %v", id, got, err)
 		}
@@ -113,7 +113,7 @@ func TestLikeAgainstBlock(t *testing.T) {
 		t.Fatalf("like=%v block=%v", likeErr, blockErr)
 	}
 	pair, _ := interaction.NewPair(1, 2)
-	state, _, err := store.Load(pair)
+	state, _, err := store.Load(context.Background(), pair)
 	if err != nil || !state.Blocked || state.IsMutual() {
 		t.Fatalf("final state: %+v, %v", state, err)
 	}

@@ -124,6 +124,6 @@ var demoProfiles = []domain.Profile{
 // Его реализуют и memory.PairStore, и postgres.PairStore.
 type pairCommands interface {
 	interaction.Store
-	usecase.PairCommander
+	interaction.Commander
 	usecase.BlockStore
 }

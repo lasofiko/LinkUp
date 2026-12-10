@@ -7,11 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/lasofiko/LinkUp/internal/domain"
@@ -49,7 +47,12 @@ func assertPGBlocked(t *testing.T, f pgFixture, firstLike, secondLike, matchFoun
 	t.Helper()
 	ctx := context.Background()
 	want := interaction.State{Pair: f.pair, FirstLikesSecond: firstLike, SecondLikesFirst: secondLike, Blocked: true}
-	if got := f.mustLoad(t); got != want || got.IsMutual() {
+	got := f.mustLoad(t)
+	if (got.MatchID != 0) != matchFound {
+		t.Fatalf("match ID = %d, want match found = %v", got.MatchID, matchFound)
+	}
+	want.MatchID = got.MatchID
+	if got != want || got.IsMutual() {
 		t.Fatalf("blocked state=%+v, want %+v", got, want)
 	}
 	active, found, err := f.store.MatchStatus(ctx, f.pair)
@@ -106,8 +109,8 @@ func TestPGBlockAfterMutualityAndRepeat(t *testing.T) {
 	readTimes := func() (time.Time, time.Time) {
 		t.Helper()
 		var created, updated time.Time
-		if err := f.pool.QueryRow(ctx, `SELECT b.created_at, m.updated_at
-			FROM pair_blocks b JOIN matches m USING (first_user_id, second_user_id)
+		if err := f.db.QueryRowContext(ctx, `SELECT b.created_at, m.updated_at
+			FROM interaction_pairs b JOIN matches m USING (first_user_id, second_user_id)
 			WHERE b.first_user_id = 1 AND b.second_user_id = 2`).Scan(&created, &updated); err != nil {
 			t.Fatal(err)
 		}
@@ -125,7 +128,7 @@ func TestPGBlockAfterMutualityAndRepeat(t *testing.T) {
 	}
 	// A stale low-level save must not bypass the committed block either.
 	stale := interaction.State{Pair: f.pair, FirstLikesSecond: true, SecondLikesFirst: true}
-	if err := f.store.Save(stale); !errors.Is(err, usecase.ErrPairBlocked) {
+	if err := f.store.Save(ctx, stale); !errors.Is(err, usecase.ErrPairBlocked) {
 		t.Fatalf("stale save: %v", err)
 	}
 	assertPGBlocked(t, f, true, true, true)
@@ -151,7 +154,7 @@ func TestPGBlockInvalidInput(t *testing.T) {
 		}
 	}
 	var count int
-	if err := f.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM likes) + (SELECT count(*) FROM pair_blocks) + (SELECT count(*) FROM matches)`).Scan(&count); err != nil || count != 0 {
+	if err := f.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM reactions) + (SELECT count(*) FROM interaction_pairs) + (SELECT count(*) FROM matches)`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("invalid commands created rows: count=%d err=%v", count, err)
 	}
 }
@@ -162,15 +165,15 @@ func TestPGBlockRollbackOnMatchUpdateFailure(t *testing.T) {
 	f.mustReact(t, 1, 2)
 	f.mustReact(t, 2, 1)
 	before := f.mustLoad(t)
-	if _, err := f.pool.Exec(ctx, `CREATE OR REPLACE FUNCTION fail_block_match_update() RETURNS trigger AS $$
+	if _, err := f.db.ExecContext(ctx, `CREATE OR REPLACE FUNCTION fail_block_match_update() RETURNS trigger AS $$
 		BEGIN RAISE EXCEPTION 'injected block match failure'; END; $$ LANGUAGE plpgsql`); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = f.pool.Exec(context.Background(), "DROP TRIGGER IF EXISTS trg_fail_block_match_update ON matches")
-		_, _ = f.pool.Exec(context.Background(), "DROP FUNCTION IF EXISTS fail_block_match_update()")
+		_, _ = f.db.ExecContext(context.Background(), "DROP TRIGGER IF EXISTS trg_fail_block_match_update ON matches")
+		_, _ = f.db.ExecContext(context.Background(), "DROP FUNCTION IF EXISTS fail_block_match_update()")
 	})
-	if _, err := f.pool.Exec(ctx, `CREATE TRIGGER trg_fail_block_match_update BEFORE UPDATE ON matches
+	if _, err := f.db.ExecContext(ctx, `CREATE TRIGGER trg_fail_block_match_update BEFORE UPDATE ON matches
 		FOR EACH ROW EXECUTE FUNCTION fail_block_match_update()`); err != nil {
 		t.Fatal(err)
 	}
@@ -186,158 +189,83 @@ func TestPGBlockRollbackOnMatchUpdateFailure(t *testing.T) {
 		t.Fatalf("rollback did not preserve active match: %v %v %v", active, found, err)
 	}
 	var count int
-	if err := f.pool.QueryRow(ctx, "SELECT count(*) FROM pair_blocks").Scan(&count); err != nil || count != 0 {
+	if err := f.db.QueryRowContext(ctx, "SELECT count(*) FROM interaction_pairs WHERE blocked").Scan(&count); err != nil || count != 0 {
 		t.Fatalf("block row escaped rollback: count=%d err=%v", count, err)
 	}
 }
 
-// Pause the first command only after PostgreSQL has acquired its pair lock.
-// The other command runs on another connection and actually waits in PostgreSQL.
-type barrierDB struct {
-	pairDB
-	locked  chan struct{}
-	release <-chan struct{}
-}
-
-func (b barrierDB) Begin(ctx context.Context) (pgx.Tx, error) {
-	tx, err := b.pairDB.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return &barrierTx{Tx: tx, locked: b.locked, release: b.release}, nil
-}
-
-type barrierTx struct {
-	pgx.Tx
-	locked  chan struct{}
-	release <-chan struct{}
-}
-
-func (b *barrierTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	tag, err := b.Tx.Exec(ctx, sql, args...)
-	if err != nil || sql != pairLockSQL {
-		return tag, err
-	}
-	close(b.locked)
-	select {
-	case <-b.release:
-		return tag, nil
-	case <-ctx.Done():
-		return tag, ctx.Err()
-	}
-}
-
-func awaitPGPairLock(t *testing.T, ctx context.Context, f pgFixture, pid uint32) {
-	t.Helper()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		var waiting bool
-		if err := f.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks
-			WHERE pid = $1 AND locktype = 'advisory' AND NOT granted)`, int32(pid)).Scan(&waiting); err != nil {
-			t.Fatalf("observe second connection: %v", err)
-		}
-		if waiting {
-			return
-		}
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-			t.Fatal("second connection never waited for the pair lock")
-		}
-	}
-}
-
+// Keep the first state change uncommitted while the second command waits
+// on the same pair row. It must read the committed state after acquiring it.
 func TestPGConcurrentLikeVersusBlockBothOrders(t *testing.T) {
-	for _, blockFirst := range []bool{true, false} {
-		name := "like first"
-		if blockFirst {
-			name = "block first"
-		}
+	for _, name := range []string{"like first", "block first"} {
 		t.Run(name, func(t *testing.T) {
 			f := newPGFixture(t, 1, 2)
 			f.mustReact(t, 1, 2)
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			first, err := f.pool.Acquire(ctx)
+			tx, err := f.db.BeginTx(ctx, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer first.Release()
-			second, err := f.pool.Acquire(ctx)
+			defer func() { _ = tx.Rollback() }()
+			if err := lockPair(ctx, tx, f.pair); err != nil {
+				t.Fatal(err)
+			}
+			prev, _, err := loadState(ctx, tx, f.pair)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer second.Release()
-			secondPID := second.Conn().PgConn().PID()
-			if first.Conn().PgConn().PID() == secondPID {
-				t.Fatal("commands must use distinct PostgreSQL connections")
+			next := prev
+			blockFirst := name == "block first"
+			next.Blocked = blockFirst
+			next.SecondLikesFirst = !blockFirst
+			if _, err := persistState(ctx, tx, prev, next); err != nil {
+				t.Fatal(err)
 			}
-			locked, release := make(chan struct{}), make(chan struct{})
-			firstStore := &PairStore{db: barrierDB{pairDB: first, locked: locked, release: release}}
-			secondStore := &PairStore{db: second}
-			like := func(store *PairStore) (interaction.State, error) {
-				return usecase.NewReactService(f.users, f.profiles, store).React(ctx, 2, 1)
-			}
-			block := func(store *PairStore) (interaction.State, error) {
-				return usecase.NewBlockService(f.users, store).Block(ctx, 1, 2)
-			}
-			type result struct {
-				state interaction.State
-				err   error
-			}
-			firstResult, secondResult := make(chan result, 1), make(chan result, 1)
-			var wg sync.WaitGroup
-			// Cancel and join goroutines before releasing the connections on failure.
-			defer func() {
-				cancel()
-				wg.Wait()
+			done := make(chan error, 1)
+			go func() {
+				if blockFirst {
+					_, err := f.react.React(ctx, 2, 1)
+					done <- err
+				} else {
+					_, err := f.blocks.Block(ctx, 1, 2)
+					done <- err
+				}
 			}()
-			start := func(store *PairStore, command func(*PairStore) (interaction.State, error), out chan<- result) {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					state, err := command(store)
-					out <- result{state: state, err: err}
-				}()
-			}
-			firstCommand, secondCommand := like, block
-			if blockFirst {
-				firstCommand, secondCommand = block, like
-			}
-			start(firstStore, firstCommand, firstResult)
-			select {
-			case <-locked:
-			case got := <-firstResult:
-				t.Fatalf("first command ended before barrier: %+v", got)
-			case <-ctx.Done():
-				t.Fatal("first command did not acquire pair lock")
-			}
-			start(secondStore, secondCommand, secondResult)
-			awaitPGPairLock(t, ctx, f, secondPID)
-			close(release)
-			read := func(out <-chan result) result {
-				t.Helper()
+			ticker := time.NewTicker(10 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				var waiting bool
+				err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+					SELECT 1 FROM pg_locks
+					WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+				)`).Scan(&waiting)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if waiting {
+					break
+				}
 				select {
-				case got := <-out:
-					return got
+				case err := <-done:
+					t.Fatalf("second command finished before the first committed: %v", err)
 				case <-ctx.Done():
-					t.Fatal("command did not finish")
-					return result{}
+					t.Fatal("second command did not wait for the pair lock")
+				case <-ticker.C:
 				}
 			}
-			a, b := read(firstResult), read(secondResult)
-			if blockFirst {
-				if a.err != nil || !a.state.Blocked || !errors.Is(b.err, usecase.ErrPairBlocked) {
-					t.Fatalf("block first: %+v; like second: %+v", a, b)
-				}
-				assertPGBlocked(t, f, true, false, false)
-			} else {
-				if a.err != nil || !a.state.IsMutual() || b.err != nil || !b.state.Blocked || b.state.IsMutual() {
-					t.Fatalf("like first: %+v; block second: %+v", a, b)
-				}
-				assertPGBlocked(t, f, true, true, true)
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
 			}
+			select {
+			case err := <-done:
+				if (blockFirst && !errors.Is(err, usecase.ErrPairBlocked)) || (!blockFirst && err != nil) {
+					t.Fatalf("second command: %v", err)
+				}
+			case <-ctx.Done():
+				t.Fatal("second command did not finish")
+			}
+			assertPGBlocked(t, f, true, !blockFirst, !blockFirst)
 		})
 	}
 }

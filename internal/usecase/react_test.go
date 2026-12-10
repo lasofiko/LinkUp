@@ -63,7 +63,7 @@ func (f *reactFixture) GetProfile(ctx context.Context, id int) (domain.Profile, 
 	return p, nil
 }
 
-func (f *reactFixture) Load(pair interaction.Pair) (interaction.State, bool, error) {
+func (f *reactFixture) Load(_ context.Context, pair interaction.Pair) (interaction.State, bool, error) {
 	if err := f.record("load"); err != nil {
 		return interaction.State{}, false, err
 	}
@@ -71,7 +71,7 @@ func (f *reactFixture) Load(pair interaction.Pair) (interaction.State, bool, err
 	return state, found, nil
 }
 
-func (f *reactFixture) Save(state interaction.State) error {
+func (f *reactFixture) Save(_ context.Context, state interaction.State) error {
 	f.saves++
 	if err := f.record("save"); err != nil {
 		return err
@@ -279,7 +279,7 @@ func TestReactWithRealMemoryAfterSaveFailure(t *testing.T) {
 		t.Fatalf("failed Save: state=%#v, err=%v", got, err)
 	}
 
-	saved, found, err := store.Load(pair)
+	saved, found, err := store.Load(ctx, pair)
 	if err != nil || found || saved != (interaction.State{}) {
 		t.Fatalf("state changed after failed Save: %#v", saved)
 	}
@@ -291,7 +291,7 @@ func TestReactWithRealMemoryAfterSaveFailure(t *testing.T) {
 		t.Fatalf("retry failed: state=%#v, err=%v", got, err)
 	}
 
-	saved, found, err = store.Load(pair)
+	saved, found, err = store.Load(ctx, pair)
 	if err != nil || !found || saved != got {
 		t.Fatalf("state not saved: %#v, err=%v", saved, err)
 	}
@@ -301,7 +301,7 @@ func TestReactWithRealMemoryAfterSaveFailure(t *testing.T) {
 		t.Fatalf("repeat changed state: %#v, err=%v", repeated, err)
 	}
 
-	after, found, err := store.Load(pair)
+	after, found, err := store.Load(ctx, pair)
 	if err != nil || !found || after != saved {
 		t.Fatalf("state changed after repeat: %#v", after)
 	}

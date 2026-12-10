@@ -25,7 +25,11 @@ func NewPairStore() *PairStore {
 	}
 }
 
-func (s *PairStore) Load(pair interaction.Pair) (interaction.State, bool, error) {
+func (s *PairStore) Load(ctx context.Context, pair interaction.Pair) (interaction.State, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return interaction.State{}, false, err
+	}
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -33,9 +37,12 @@ func (s *PairStore) Load(pair interaction.Pair) (interaction.State, bool, error)
 	return state, found, nil
 }
 
-func (s *PairStore) Save(state interaction.State) error {
+func (s *PairStore) Save(ctx context.Context, state interaction.State) error {
 	if state.Pair == (interaction.Pair{}) {
 		return errStateWithoutPair
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	_, err := s.Update(context.Background(), state.Pair, func(previous interaction.State) (interaction.State, bool, error) {

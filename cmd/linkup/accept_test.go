@@ -18,8 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/lasofiko/LinkUp/internal/handler"
 	"github.com/lasofiko/LinkUp/internal/profilemock"
 	"github.com/lasofiko/LinkUp/internal/ranking"
@@ -139,7 +137,7 @@ func assertMatch(t *testing.T, p handler.PairResponse, want string) {
 }
 
 // An isolated schema means the acceptance never truncates an existing DB.
-func acceptanceDB(t *testing.T) (*pgxpool.Pool, *url.URL) {
+func acceptanceDB(t *testing.T) *url.URL {
 	t.Helper()
 	raw := os.Getenv("LINKUP_TEST_DATABASE_URL")
 	if raw == "" {
@@ -151,27 +149,27 @@ func acceptanceDB(t *testing.T) (*pgxpool.Pool, *url.URL) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	pool, err := postgres.NewPool(ctx, raw)
+	db, err := postgres.NewDB(ctx, raw, postgres.DefaultPoolConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
 	schema := fmt.Sprintf("accept_%d", time.Now().UnixNano())
-	if _, err := pool.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
-		pool.Close()
+	if _, err := db.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
+		_ = db.Close()
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if _, err := pool.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
+		if _, err := db.ExecContext(ctx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
 			t.Errorf("cleanup acceptance schema: %v", err)
 		}
-		pool.Close()
+		_ = db.Close()
 	})
 	query := u.Query()
 	query.Set("search_path", schema)
 	u.RawQuery = query.Encode()
-	return pool, u
+	return u
 }
 
 func waitReady(t *testing.T, a api) {
@@ -196,7 +194,7 @@ func TestAcceptMVP(t *testing.T) {
 	if os.Getenv("LINKUP_ACCEPT_MVP") != "1" {
 		t.Skip("run make accept-mvp for the mandatory PostgreSQL acceptance")
 	}
-	_, dbURL := acceptanceDB(t)
+	dbURL := acceptanceDB(t)
 	// A real network failure to PostgreSQL, restricted to this test backend.
 	port := dbURL.Port()
 	if port == "" {
@@ -326,15 +324,19 @@ func TestAcceptMVP(t *testing.T) {
 	// Verify the match is a single historical row, not a duplicate after repeat.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	pool, err := postgres.NewPool(ctx, cfg.Store.DatabaseURL)
+	db, err := postgres.NewDB(ctx, cfg.Store.DatabaseURL, postgres.DefaultPoolConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	defer func() { _ = db.Close() }()
 	var count int
 	var active bool
-	if err := pool.QueryRow(ctx, "SELECT count(*), COALESCE(bool_or(is_active), false) FROM matches WHERE first_user_id=1 AND second_user_id=2").Scan(&count, &active); err != nil || count != 1 || active {
-		t.Fatalf("match rows=%d active=%v err=%v", count, active, err)
+	var storedMatchID string
+	if err := db.QueryRowContext(ctx, `
+		SELECT count(*), COALESCE(bool_or(is_active), false), COALESCE(min(id)::text, '')
+		FROM matches WHERE first_user_id = 1 AND second_user_id = 2
+	`).Scan(&count, &active, &storedMatchID); err != nil || count != 1 || active || storedMatchID != matchID {
+		t.Fatalf("match rows=%d active=%v stored id=%q API id=%q err=%v", count, active, storedMatchID, matchID, err)
 	}
 	t.Logf("MVP complete: match=%s, profile version=%d", matchID, saved.Version)
 }

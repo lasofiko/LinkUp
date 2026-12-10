@@ -161,6 +161,22 @@ func envDuration(key string, fallback time.Duration) (time.Duration, error) {
 	return duration, nil
 }
 
+func envInt(key string, fallback int) (int, error) {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback, nil
+	}
+
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", key, err)
+	}
+	if parsed <= 0 {
+		return 0, fmt.Errorf("%s: value must be positive, got %s", key, value)
+	}
+	return parsed, nil
+}
+
 func envInt64(key string, fallback int64) (int64, error) {
 	value := os.Getenv(key)
 	if value == "" {
