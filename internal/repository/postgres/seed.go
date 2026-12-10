@@ -24,3 +24,26 @@ func SeedUsers(ctx context.Context, db *sql.DB, users []domain.User) error {
 	}
 	return nil
 }
+
+func SeedProfiles(ctx context.Context, pool *pgxpool.Pool, profiles []domain.Profile) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, p := range profiles {
+		tag, err := tx.Exec(ctx, "INSERT INTO profiles (user_id, city, available, version) VALUES ($1,$2,$3,$4) ON CONFLICT (user_id) DO NOTHING", p.UserID, p.City, p.Available, p.Version)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			continue
+		}
+		for i, interest := range p.Interests {
+			if _, err := tx.Exec(ctx, "INSERT INTO profile_interests (user_id, interest, position) VALUES ($1,$2,$3)", p.UserID, string(interest), i); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit(ctx)
+}

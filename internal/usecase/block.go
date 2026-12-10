@@ -8,10 +8,10 @@ import (
 	"github.com/lasofiko/LinkUp/internal/interaction"
 )
 
-var ErrPairBlocked = errors.New("pair is blocked")
+var ErrPairBlocked = interaction.ErrPairBlocked
 
 // BlockStore must save the block and deactivate the match atomically.
-// Its PostgreSQL implementation is provided by the database task.
+// Memory and PostgreSQL implement the same transition and pair lock.
 type BlockStore interface {
 	Block(ctx context.Context, pair interaction.Pair) (interaction.State, error)
 }

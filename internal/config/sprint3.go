@@ -26,6 +26,9 @@ type Config struct {
 	ProfileTimeout time.Duration
 	ProfileMaxBody int64
 	Store          StoreConfig
+	ActiveRequests int
+	QueuedRequests int
+	RankingAddress string
 }
 
 func Load() (Config, error) {
@@ -63,6 +66,14 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	active, err := requestLimit("LINKUP_ACTIVE_REQUESTS", 4, 1)
+	if err != nil {
+		return Config{}, err
+	}
+	queued, err := requestLimit("LINKUP_QUEUED_REQUESTS", 8, 0)
+	if err != nil {
+		return Config{}, err
+	}
 
 	return Config{
 		LinkUp:         linkUp,
@@ -72,7 +83,18 @@ func Load() (Config, error) {
 		ProfileTimeout: profileTimeout,
 		ProfileMaxBody: profileMaxBody,
 		Store:          store,
+		ActiveRequests: active,
+		QueuedRequests: queued,
+		RankingAddress: envString("LINKUP_RANKING_ADDR", "127.0.0.1:8082"),
 	}, nil
+}
+
+func requestLimit(key string, fallback, minimum int) (int, error) {
+	value, err := strconv.Atoi(envString(key, strconv.Itoa(fallback)))
+	if err != nil || value < minimum || value > 10000 {
+		return 0, fmt.Errorf("%s: invalid request limit", key)
+	}
+	return value, nil
 }
 
 func loadHTTP(prefix, defaultAddress string) (HTTPConfig, error) {

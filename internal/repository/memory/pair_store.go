@@ -45,11 +45,10 @@ func (s *PairStore) Save(ctx context.Context, state interaction.State) error {
 		return err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.states[state.Pair] = state
-	return nil
+	_, err := s.Update(context.Background(), state.Pair, func(previous interaction.State) (interaction.State, bool, error) {
+		return state, previous != state, nil
+	})
+	return err
 }
 
 func (s *PairStore) Update(
@@ -57,6 +56,9 @@ func (s *PairStore) Update(
 	pair interaction.Pair,
 	apply func(interaction.State) (interaction.State, bool, error),
 ) (interaction.State, error) {
+	if err := interaction.ValidatePair(pair); err != nil {
+		return interaction.State{}, err
+	}
 	lock := s.lockFor(pair)
 	select {
 	case <-ctx.Done():
@@ -82,6 +84,9 @@ func (s *PairStore) Update(
 	}
 
 	if changed {
+		if err := interaction.ValidateUpdate(pair, state, next); err != nil {
+			return interaction.State{}, err
+		}
 		if err := ctx.Err(); err != nil {
 			return interaction.State{}, err
 		}
@@ -110,12 +115,7 @@ func (s *PairStore) lockFor(pair interaction.Pair) chan struct{} {
 // Block uses the same pair lock as ReactService.Update. Repeating it is a no-op.
 func (s *PairStore) Block(ctx context.Context, pair interaction.Pair) (interaction.State, error) {
 	return s.Update(ctx, pair, func(state interaction.State) (interaction.State, bool, error) {
-		if state.Blocked {
-			return state, false, nil
-		}
-		state.Pair = pair
-		state.Blocked = true
-		return state, true, nil
+		return interaction.ApplyBlock(state, pair)
 	})
 }
 
