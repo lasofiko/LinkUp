@@ -21,10 +21,13 @@
   взаимной; `ON DELETE SET NULL`.
 - `reactions(from_user_id, to_user_id)` — направленные лайки:
   PK направления, `CHECK (from <> to)`.
-- `matches(id IDENTITY PK, first_user_id, second_user_id, is_active)` —
-  одна строка на пару (`UNIQUE (first, second)`), `CHECK (first < second)`.
-  Строка не удаляется: отзыв лайка и блокировка переводят `is_active`
-  в FALSE, повторная взаимность реактивирует ту же строку с тем же id.
+- `matches(...)` — базовая таблица sprint-4 (PK пары, `is_active`).
+  Суррогатный `id` добавляет миграция `007_alter_matches_add_id`
+  (PK id + `UNIQUE (first, second)`): ALTER отдельной миграцией, а не
+  правкой 004, потому что у существующих БД 004 уже записана
+  в `schema_migrations` и пропускается. Строка не удаляется: отзыв лайка
+  и блокировка переводят `is_active` в FALSE, повторная взаимность
+  реактивирует ту же строку с тем же id.
 
 Все остальные внешние ключи — `ON DELETE CASCADE`; NOT NULL на всех
 рабочих колонках.
@@ -90,7 +93,20 @@ make test             # все тесты; PG-тесты пропускаютс�
 make db-reset-test    # пересоздать ТОЛЬКО тестовую БД linkup_test
 ```
 
-⚠️ Миграции переименованы и переписаны относительно sprint-4
-(`003`, `004`, удалена `006_create_pair_state.sql`): существующие
-локальные БД нужно пересоздать — `docker compose down -v && make db-up`
-и `make db-reset-test` для тестовой.
+## Обновление существующих БД
+
+Обновление с БД sprint-4 поддержано миграциями, без пересоздания:
+`007_alter_matches_add_id` добавляет `matches.id` существующей таблице
+(004 у таких БД уже применена и пропускается), а `011_migrate_pair_state`
+переносит лайки из `likes` в `reactions`, блокировки из `pair_blocks` в
+`interaction_pairs.blocked` и связывает существующие matches с парами
+через `interaction_pairs.match_id` — иначе ранее заблокированные пары
+выглядели бы незаблокированными. После переноса старые таблицы удаляются.
+Для чистых БД обе миграции — no-op. Сценарий проверяет интеграционный
+тест `TestUpgradeFromSprint4Schema` (симулирует БД sprint-4 с лайком,
+блокировкой и match).
+
+⚠️ Локальные БД, которые применяли промежуточные файлы этой ветки
+(004 с `id`, `007_create_interaction_pairs`, `008_create_reactions`),
+нужно пересоздать: `docker compose down -v && make db-up` и
+`make db-reset-test` для тестовой.
