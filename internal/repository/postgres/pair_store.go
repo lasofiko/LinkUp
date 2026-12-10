@@ -61,30 +61,22 @@ func loadState(ctx context.Context, q querier, pair interaction.Pair) (interacti
 	first, second := int64(pair.FirstUserID), int64(pair.SecondUserID)
 
 	var (
-		blocked     bool
-		matchID     sql.NullInt64
-		matchActive bool
+		blocked, matchActive, firstLikes, secondLikes bool
+		matchID                                       sql.NullInt64
 	)
 	err := q.QueryRowContext(ctx, `
-		SELECT p.blocked, p.match_id, COALESCE(m.is_active, FALSE)
+		SELECT p.blocked, p.match_id, COALESCE(m.is_active, FALSE),
+		       EXISTS (SELECT 1 FROM reactions WHERE from_user_id = $1 AND to_user_id = $2),
+		       EXISTS (SELECT 1 FROM reactions WHERE from_user_id = $2 AND to_user_id = $1)
 		FROM interaction_pairs p
 		LEFT JOIN matches m ON m.id = p.match_id
 		WHERE p.first_user_id = $1 AND p.second_user_id = $2`,
-		first, second).Scan(&blocked, &matchID, &matchActive)
+		first, second).Scan(&blocked, &matchID, &matchActive, &firstLikes, &secondLikes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return interaction.State{}, false, nil
 	}
 	if err != nil {
 		return interaction.State{}, false, fmt.Errorf("load pair %v: %w", pair, err)
-	}
-
-	var firstLikes, secondLikes bool
-	if err := q.QueryRowContext(ctx, `
-		SELECT
-			EXISTS (SELECT 1 FROM reactions WHERE from_user_id = $1 AND to_user_id = $2),
-			EXISTS (SELECT 1 FROM reactions WHERE from_user_id = $2 AND to_user_id = $1)`,
-		first, second).Scan(&firstLikes, &secondLikes); err != nil {
-		return interaction.State{}, false, fmt.Errorf("load reactions %v: %w", pair, err)
 	}
 
 	state := interaction.State{
@@ -181,6 +173,9 @@ func (s *PairStore) MatchStatus(ctx context.Context, pair interaction.Pair) (act
 // чтение актуального состояния. Ошибка fn или COMMIT откатывает все
 // изменения, включая создание строки пары.
 func (s *PairStore) withPairTx(ctx context.Context, pair interaction.Pair, fn func(tx *sql.Tx, prev interaction.State) error) error {
+	if err := interaction.ValidatePair(pair); err != nil {
+		return err
+	}
 	first, second := int64(pair.FirstUserID), int64(pair.SecondUserID)
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -247,6 +242,9 @@ func lockPair(ctx context.Context, tx *sql.Tx, pair interaction.Pair) error {
 // match записывается в interaction_pairs.match_id и возвращается
 // в сохранённом состоянии.
 func persistState(ctx context.Context, tx *sql.Tx, prev, next interaction.State) (interaction.State, error) {
+	if err := interaction.ValidateUpdate(prev.Pair, prev, next); err != nil {
+		return interaction.State{}, err
+	}
 	first, second := int64(next.Pair.FirstUserID), int64(next.Pair.SecondUserID)
 	saved := next
 

@@ -124,40 +124,6 @@ var demoProfiles = []domain.Profile{
 // Его реализуют и memory.PairStore, и postgres.PairStore.
 type pairCommands interface {
 	interaction.Store
-	usecase.PairCommander
+	interaction.Commander
 	usecase.BlockStore
 }
-<<<<<<< HEAD
-
-// newPairStore возвращает хранилище пар согласно конфигурации:
-// in-memory (по умолчанию) или PostgreSQL с применением миграций
-// и фикстурой демо-пользователей. closeStore закрывает пул соединений
-// при shutdown (для memory — no-op).
-func newPairStore(ctx context.Context, cfg config.Config, logger *slog.Logger) (pairCommands, func(), error) {
-	if cfg.Store.Backend != "postgres" {
-		return memory.NewPairStore(), func() {}, nil
-	}
-
-	pool, err := postgres.NewDB(ctx, cfg.Store.DatabaseURL, postgres.PoolConfig{
-		MaxOpenConns:    cfg.Store.MaxOpenConns,
-		MaxIdleConns:    cfg.Store.MaxIdleConns,
-		ConnMaxLifetime: cfg.Store.ConnMaxLifetime,
-	})
-	if err != nil {
-		return nil, nil, fmt.Errorf("connect postgres: %w", err)
-	}
-	if err := postgres.Migrate(ctx, pool, cfg.Store.MigrationsDir); err != nil {
-		_ = pool.Close()
-		return nil, nil, fmt.Errorf("apply migrations: %w", err)
-	}
-	if err := postgres.SeedUsers(ctx, pool, demoUsers); err != nil {
-		_ = pool.Close()
-		return nil, nil, fmt.Errorf("seed users: %w", err)
-	}
-	logger.Info("postgres pair store ready",
-		slog.String("migrations_dir", cfg.Store.MigrationsDir),
-	)
-	return postgres.NewPairStore(pool), func() { _ = pool.Close() }, nil
-}
-=======
->>>>>>> origin/sprint-5

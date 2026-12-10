@@ -18,26 +18,22 @@ import (
 // блокировка, связь match с парой), старые таблицы удалены, а команды
 // протокола работают поверх мигрированного состояния.
 func TestUpgradeFromSprint4Schema(t *testing.T) {
-	db := testDB(t)
+	db := isolatedTestDB(t)
 	ctx := context.Background()
 
-	drop := []string{
-		"DROP TABLE IF EXISTS reactions CASCADE",
-		"DROP TABLE IF EXISTS interaction_pairs CASCADE",
-		"DROP TABLE IF EXISTS profile_interests CASCADE",
-		"DROP TABLE IF EXISTS profiles CASCADE",
-		"DROP TABLE IF EXISTS matches CASCADE",
-		"DROP TABLE IF EXISTS likes CASCADE",
-		"DROP TABLE IF EXISTS pair_blocks CASCADE",
-		"DELETE FROM schema_migrations",
-	}
-	for _, stmt := range drop {
-		if _, err := db.ExecContext(ctx, stmt); err != nil {
-			t.Fatalf("setup %q: %v", stmt, err)
-		}
-	}
-
 	oldSchema := []string{
+		`CREATE TABLE schema_migrations (filename TEXT PRIMARY KEY)`,
+		`CREATE TABLE users (id BIGINT PRIMARY KEY, name TEXT NOT NULL)`,
+		`CREATE TABLE profiles (
+			user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+			city TEXT NOT NULL, available BOOLEAN NOT NULL,
+			version BIGINT NOT NULL DEFAULT 1 CHECK (version > 0)
+		)`,
+		`CREATE TABLE profile_interests (
+			user_id BIGINT NOT NULL REFERENCES profiles(user_id) ON DELETE CASCADE,
+			interest TEXT NOT NULL, position INTEGER NOT NULL CHECK (position >= 0),
+			PRIMARY KEY (user_id, position)
+		)`,
 		`CREATE TABLE matches (
 			first_user_id  BIGINT      NOT NULL REFERENCES users (id) ON DELETE CASCADE,
 			second_user_id BIGINT      NOT NULL REFERENCES users (id) ON DELETE CASCADE,
@@ -63,6 +59,8 @@ func TestUpgradeFromSprint4Schema(t *testing.T) {
 		)`,
 		`INSERT INTO schema_migrations (filename) VALUES
 			('001_create_users.sql'),
+			('002_create_profiles.sql'),
+			('003_create_interests.sql'),
 			('004_create_matches.sql'),
 			('006_create_pair_state.sql')`,
 	}
@@ -76,6 +74,8 @@ func TestUpgradeFromSprint4Schema(t *testing.T) {
 	createUser(t, db, 2, "b")
 	createUser(t, db, 3, "c")
 	fixtures := []string{
+		"INSERT INTO profiles (user_id, city, available, version) VALUES (1, 'Moscow', TRUE, 3)",
+		"INSERT INTO profile_interests (user_id, interest, position) VALUES (1, 'Go', 0)",
 		// лайк 1 -> 2: переносится в reactions
 		"INSERT INTO likes (from_user_id, to_user_id) VALUES (1, 2)",
 		// блокировка пары 1-3: переносится в interaction_pairs.blocked
@@ -93,11 +93,17 @@ func TestUpgradeFromSprint4Schema(t *testing.T) {
 		t.Fatalf("upgrade migrate: %v", err)
 	}
 
+	profile, err := NewProfileRepository(db).GetProfile(ctx, 1)
+	if err != nil || profile.City != "Moscow" || profile.Version != 3 ||
+		len(profile.Interests) != 1 || profile.Interests[0] != "Go" {
+		t.Fatalf("profile must survive upgrade: %+v, %v", profile, err)
+	}
+
 	// Таблицы sprint-4 удалены после переноса данных.
 	for _, table := range []string{"likes", "pair_blocks"} {
 		var count int
 		if err := db.QueryRowContext(ctx,
-			"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1",
+			"SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = $1",
 			table).Scan(&count); err != nil {
 			t.Fatalf("check table %s dropped: %v", table, err)
 		}
@@ -152,6 +158,7 @@ func TestUpgradeFromSprint4Schema(t *testing.T) {
 	profiles := memory.NewProfiles([]domain.Profile{
 		{UserID: 1, Available: true},
 		{UserID: 2, Available: true},
+		{UserID: 3, Available: true},
 	})
 	react := usecase.NewReactService(users, profiles, store)
 	mutual, err := react.React(ctx, 2, 1)

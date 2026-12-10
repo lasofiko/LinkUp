@@ -7,14 +7,23 @@
 -- Тело миграции — один оператор (DO-блок): Migrate выполняет файл одним
 -- Exec поверх pgx extended protocol.
 DO $$
+DECLARE
+    schema_name TEXT := current_schema();
 BEGIN
-	IF to_regclass('public.likes') IS NOT NULL THEN
+	IF to_regclass(format('%I.%I', schema_name, 'likes')) IS NOT NULL THEN
 		INSERT INTO reactions (from_user_id, to_user_id, created_at)
 		SELECT from_user_id, to_user_id, created_at FROM likes
 		ON CONFLICT (from_user_id, to_user_id) DO NOTHING;
+
+		INSERT INTO interaction_pairs (first_user_id, second_user_id, created_at, updated_at)
+		SELECT LEAST(from_user_id, to_user_id), GREATEST(from_user_id, to_user_id),
+		       MIN(created_at), MAX(created_at)
+		FROM likes
+		GROUP BY 1, 2
+		ON CONFLICT (first_user_id, second_user_id) DO NOTHING;
 	END IF;
 
-	IF to_regclass('public.matches') IS NOT NULL THEN
+	IF to_regclass(format('%I.%I', schema_name, 'matches')) IS NOT NULL THEN
 		INSERT INTO interaction_pairs (first_user_id, second_user_id, blocked, match_id, created_at, updated_at)
 		SELECT first_user_id, second_user_id, FALSE, id, created_at, updated_at FROM matches
 		ON CONFLICT (first_user_id, second_user_id) DO NOTHING;
@@ -27,7 +36,7 @@ BEGIN
 		  AND p.match_id IS DISTINCT FROM m.id;
 	END IF;
 
-	IF to_regclass('public.pair_blocks') IS NOT NULL THEN
+	IF to_regclass(format('%I.%I', schema_name, 'pair_blocks')) IS NOT NULL THEN
 		INSERT INTO interaction_pairs (first_user_id, second_user_id, blocked, created_at, updated_at)
 		SELECT first_user_id, second_user_id, TRUE, created_at, created_at FROM pair_blocks
 		ON CONFLICT (first_user_id, second_user_id)
@@ -36,6 +45,6 @@ BEGIN
 
 	-- Таблицы sprint-4 больше не нужны: новое хранилище читает reactions
 	-- и interaction_pairs.
-	EXECUTE 'DROP TABLE IF EXISTS likes';
-	EXECUTE 'DROP TABLE IF EXISTS pair_blocks';
+	EXECUTE format('DROP TABLE IF EXISTS %I.likes', schema_name);
+	EXECUTE format('DROP TABLE IF EXISTS %I.pair_blocks', schema_name);
 END $$;

@@ -61,21 +61,6 @@ type Reader interface {
 	Load(ctx context.Context, pair Pair) (State, bool, error)
 }
 
-// ContextReader extends the LR2 contract without breaking legacy stores.
-type ContextReader interface {
-	LoadContext(ctx context.Context, pair Pair) (State, bool, error)
-}
-
-func ReadState(ctx context.Context, reader Reader, pair Pair) (State, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return State{}, false, err
-	}
-	if contextual, ok := reader.(ContextReader); ok {
-		return contextual.LoadContext(ctx, pair)
-	}
-	return reader.Load(pair)
-}
-
 // ValidatePair protects storage boundaries without changing the LR2 NewPair contract.
 func ValidatePair(pair Pair) error {
 	if pair.FirstUserID <= 0 || pair.FirstUserID >= pair.SecondUserID {

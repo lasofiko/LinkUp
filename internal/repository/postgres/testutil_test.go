@@ -3,9 +3,13 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 // testDB возвращает пул к отдельной тестовой БД, применяет миграции
@@ -63,4 +67,38 @@ func createProfile(t *testing.T, db *sql.DB, userID int) {
 		"INSERT INTO profiles (user_id) VALUES ($1)", int64(userID)); err != nil {
 		t.Fatalf("create profile %d: %v", userID, err)
 	}
+}
+
+// isolatedTestDB starts with an empty schema so an upgrade test can install
+// its exact legacy schema without changing the tables used by other tests.
+func isolatedTestDB(t *testing.T) *sql.DB {
+	t.Helper()
+	raw := os.Getenv("LINKUP_TEST_DATABASE_URL")
+	if raw == "" {
+		raw = "postgres://postgres:postgres@localhost:5432/linkup_test?sslmode=disable"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	admin, err := NewDB(ctx, raw, DefaultPoolConfig())
+	if err != nil {
+		t.Skipf("test database is not available: %v", err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+	schema := fmt.Sprintf("upgrade_%d", time.Now().UnixNano())
+	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.ExecContext(context.Background(), "DROP SCHEMA "+schema+" CASCADE"); err != nil {
+			t.Error(err)
+		}
+	})
+	cfg, err := pgx.ParseConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.RuntimeParams["search_path"] = schema
+	db := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { _ = db.Close() })
+	return db
 }

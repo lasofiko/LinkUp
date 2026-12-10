@@ -15,12 +15,13 @@ import (
 )
 
 type pgFixture struct {
-	db      *sql.DB
-	store   *PairStore
-	react   *usecase.ReactService
-	unlikes *usecase.UnlikeService
-	blocks  *usecase.BlockService
-	pair    interaction.Pair
+	db       *sql.DB
+	profiles *memory.Profiles
+	store    *PairStore
+	react    *usecase.ReactService
+	unlikes  *usecase.UnlikeService
+	blocks   *usecase.BlockService
+	pair     interaction.Pair
 }
 
 // newPGFixture поднимает реальный стек команды: сервисы usecase поверх
@@ -38,7 +39,7 @@ func newPGFixture(t *testing.T, ids ...int) pgFixture {
 			t.Fatalf("memory user %d: %v", id, err)
 		}
 		createUser(t, db, id, fmt.Sprintf("user%d", id))
-		profiles = append(profiles, domain.Profile{UserID: id, Available: true})
+		profiles = append(profiles, domain.Profile{UserID: id, City: "Moscow", Interests: []domain.Interest{"Go"}, Available: true})
 	}
 
 	store := NewPairStore(db)
@@ -48,12 +49,13 @@ func newPGFixture(t *testing.T, ids ...int) pgFixture {
 		t.Fatalf("pair: %v", err)
 	}
 	return pgFixture{
-		db:      db,
-		store:   store,
-		react:   usecase.NewReactService(users, profileStore, store),
-		unlikes: usecase.NewUnlikeService(users, store),
-		blocks:  usecase.NewBlockService(users, store),
-		pair:    pair,
+		db:       db,
+		profiles: profileStore,
+		store:    store,
+		react:    usecase.NewReactService(users, profileStore, store),
+		unlikes:  usecase.NewUnlikeService(users, store),
+		blocks:   usecase.NewBlockService(users, store),
+		pair:     pair,
 	}
 }
 

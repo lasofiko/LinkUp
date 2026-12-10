@@ -25,25 +25,29 @@ func SeedUsers(ctx context.Context, db *sql.DB, users []domain.User) error {
 	return nil
 }
 
-func SeedProfiles(ctx context.Context, pool *pgxpool.Pool, profiles []domain.Profile) error {
-	tx, err := pool.Begin(ctx)
+func SeedProfiles(ctx context.Context, db *sql.DB, profiles []domain.Profile) error {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback() }()
 	for _, p := range profiles {
-		tag, err := tx.Exec(ctx, "INSERT INTO profiles (user_id, city, available, version) VALUES ($1,$2,$3,$4) ON CONFLICT (user_id) DO NOTHING", p.UserID, p.City, p.Available, p.Version)
+		tag, err := tx.ExecContext(ctx, "INSERT INTO profiles (user_id, city, available, version) VALUES ($1,$2,$3,$4) ON CONFLICT (user_id) DO NOTHING", p.UserID, p.City, p.Available, p.Version)
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
+		rows, err := tag.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if rows == 0 {
 			continue
 		}
 		for i, interest := range p.Interests {
-			if _, err := tx.Exec(ctx, "INSERT INTO profile_interests (user_id, interest, position) VALUES ($1,$2,$3)", p.UserID, string(interest), i); err != nil {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO profile_interests (user_id, interest, position) VALUES ($1,$2,$3)", p.UserID, string(interest), i); err != nil {
 				return err
 			}
 		}
 	}
-	return tx.Commit(ctx)
+	return tx.Commit()
 }
