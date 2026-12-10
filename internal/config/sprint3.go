@@ -37,7 +37,7 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
-	profileAPI, err := loadHTTP("PROFILE_API", "127.0.0.1:8081")
+	profileAPI, err := LoadProfileAPIHTTP()
 	if err != nil {
 		return Config{}, err
 	}
@@ -87,6 +87,10 @@ func Load() (Config, error) {
 		QueuedRequests: queued,
 		RankingAddress: envString("LINKUP_RANKING_ADDR", "127.0.0.1:8082"),
 	}, nil
+}
+
+func LoadProfileAPIHTTP() (HTTPConfig, error) {
+	return loadHTTP("PROFILE_API", "127.0.0.1:8081")
 }
 
 func requestLimit(key string, fallback, minimum int) (int, error) {

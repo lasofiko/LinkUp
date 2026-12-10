@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lasofiko/LinkUp/internal/config"
 	"github.com/lasofiko/LinkUp/internal/profilemock"
 	"github.com/lasofiko/LinkUp/internal/repository/postgres"
 )
@@ -23,9 +24,9 @@ func main() {
 }
 
 func run() error {
-	address := os.Getenv("PROFILE_API_ADDR")
-	if address == "" {
-		address = "127.0.0.1:8081"
+	httpCfg, err := config.LoadProfileAPIHTTP()
+	if err != nil {
+		return fmt.Errorf("load Profile API HTTP config: %w", err)
 	}
 
 	databaseURL := os.Getenv("DATABASE_URL")
@@ -43,16 +44,10 @@ func run() error {
 	}
 	defer func() { _ = db.Close() }()
 
-	server := &http.Server{
-		Addr:              address,
-		Handler:           profilemock.NewHandlerWithSource(postgres.NewProfileRepository(db)),
-		ReadHeaderTimeout: 2 * time.Second,
-		ReadTimeout:       5 * time.Second,
-		WriteTimeout:      5 * time.Second,
-		IdleTimeout:       30 * time.Second,
-	}
+	server := newProfileAPIServer(httpCfg,
+		profilemock.NewHandlerWithSource(postgres.NewProfileRepository(db)))
 
-	listener, err := net.Listen("tcp", address)
+	listener, err := net.Listen("tcp", httpCfg.Address)
 	if err != nil {
 		return fmt.Errorf("profile start API: %w", err)
 	}
@@ -71,7 +66,7 @@ func run() error {
 	case <-ctx.Done():
 		stop()
 		log.Println("Shutting down Profile API")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), httpCfg.ShutdownTimeout)
 		defer cancel()
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			_ = server.Close()
@@ -82,5 +77,16 @@ func run() error {
 		}
 		log.Println("Profile API stopped")
 		return nil
+	}
+}
+
+func newProfileAPIServer(cfg config.HTTPConfig, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              cfg.Address,
+		Handler:           handler,
+		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+		ReadTimeout:       cfg.ReadTimeout,
+		WriteTimeout:      cfg.WriteTimeout,
+		IdleTimeout:       cfg.IdleTimeout,
 	}
 }
