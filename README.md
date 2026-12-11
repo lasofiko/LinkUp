@@ -27,7 +27,7 @@ LinkUp — учебный проект на Go для подбора польз�
 
 ### Лайки, пары и транзакционный Match (PostgreSQL)
 
-При включённом бэкенде PostgreSQL (`STORE_BACKEND=postgres`) работа
+При включённом бэкенде PostgreSQL (`LINKUP_STORE=postgres`) работа
 с парами выполняется через `postgres.PairStore` поверх пула `pgxpool`
 и таблиц `users`, `likes`, `pair_blocks` и `matches`:
 

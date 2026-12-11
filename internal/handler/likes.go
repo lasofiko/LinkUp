@@ -102,8 +102,6 @@ func writeHandlerError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "invalid_transition", "cannot interact with yourself")
 	case errors.Is(err, profileclient.ErrTimeout):
 		writeError(w, http.StatusGatewayTimeout, "dependency_timeout", "profile service timed out")
-	case errors.Is(err, profileclient.ErrTimeout):
-		writeError(w, http.StatusGatewayTimeout, "dependency_timeout", "profile service timed out")
 	case errors.Is(err, context.DeadlineExceeded):
 		writeError(w, http.StatusGatewayTimeout, "dependency_timeout", "command timed out")
 	case errors.Is(err, profileclient.ErrDependency):

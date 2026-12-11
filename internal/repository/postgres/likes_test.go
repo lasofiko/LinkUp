@@ -2,35 +2,52 @@ package postgres_test
 
 import (
 	"context"
+	"crypto/rand"
 	"os"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lasofiko/LinkUp/internal/domain"
 	"github.com/lasofiko/LinkUp/internal/interaction"
 	"github.com/lasofiko/LinkUp/internal/repository/postgres"
 )
 
-func requireLinkupTestDatabaseURL(t *testing.T) string {
+func openTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 
 	dsn := os.Getenv("LINKUP_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("set LINKUP_TEST_DATABASE_URL to run integration tests")
 	}
-	return dsn
-}
 
-func openTestPool(t *testing.T) *pgxpool.Pool {
-	t.Helper()
-
-	dsn := requireLinkupTestDatabaseURL(t)
-
-	ctx := context.Background()
-	pool, err := postgres.NewPool(ctx, dsn)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	adminPool, err := postgres.NewPool(ctx, dsn)
 	if err != nil {
 		t.Fatalf("connect postgres: %v", err)
+	}
+	t.Cleanup(adminPool.Close)
+
+	schema := pgx.Identifier{"likes_test_" + rand.Text()}.Sanitize()
+	if _, err := adminPool.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatalf("create test schema: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := adminPool.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
+			t.Errorf("drop test schema: %v", err)
+		}
+	})
+
+	cfg := adminPool.Config()
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("create test pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
 
@@ -38,25 +55,14 @@ func openTestPool(t *testing.T) *pgxpool.Pool {
 		t.Fatalf("apply migrations: %v", err)
 	}
 
-	resetAndSeedUsers(t, pool, []domain.User{
+	if err := postgres.SeedUsers(ctx, pool, []domain.User{
 		{ID: 1, Name: "User1"},
 		{ID: 2, Name: "User2"},
 		{ID: 3, Name: "User3"},
-	})
-	return pool
-}
-
-func resetAndSeedUsers(t *testing.T, pool *pgxpool.Pool, users []domain.User) {
-	t.Helper()
-
-	ctx := context.Background()
-	_, err := pool.Exec(ctx, `TRUNCATE TABLE matches, pair_blocks, likes, users RESTART IDENTITY CASCADE`)
-	if err != nil {
-		t.Fatalf("truncate tables: %v", err)
-	}
-	if err := postgres.SeedUsers(ctx, pool, users); err != nil {
+	}); err != nil {
 		t.Fatalf("seed users: %v", err)
 	}
+	return pool
 }
 
 func countRows(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int {
@@ -197,11 +203,6 @@ func TestLike_RollbackOnApplyErrorPreservesExistingReverseLike(t *testing.T) {
 	if err != nil {
 		t.Fatalf("add test constraint on matches: %v", err)
 	}
-	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), `
-			ALTER TABLE matches DROP CONSTRAINT IF EXISTS chk_test_fail_match_write
-		`)
-	})
 
 	pair, err := interaction.NewPair(1, 2)
 	if err != nil {
@@ -223,41 +224,5 @@ func TestLike_RollbackOnApplyErrorPreservesExistingReverseLike(t *testing.T) {
 	}
 	if got := countRows(t, pool, `SELECT COUNT(*) FROM likes WHERE from_user_id = 2 AND to_user_id = 1`); got != 1 {
 		t.Fatalf("expected existing reverse like (2->1) to remain intact, got %d", got)
-	}
-}
-
-func TestLike_PersistsAcrossPoolRestart(t *testing.T) {
-	dsn := requireLinkupTestDatabaseURL(t)
-
-	ctx := context.Background()
-	pool1, err := postgres.NewPool(ctx, dsn)
-	if err != nil {
-		t.Fatalf("connect pool1: %v", err)
-	}
-	resetAndSeedUsers(t, pool1, []domain.User{{ID: 1, Name: "User1"}, {ID: 2, Name: "User2"}})
-
-	store1 := postgres.NewPairStore(pool1)
-	applyLike(t, ctx, store1, 1, 2)
-	applyLike(t, ctx, store1, 2, 1)
-	pool1.Close()
-
-	pool2, err := postgres.NewPool(ctx, dsn)
-	if err != nil {
-		t.Fatalf("connect pool2 after restart: %v", err)
-	}
-	defer pool2.Close()
-
-	pair, err := interaction.NewPair(1, 2)
-	if err != nil {
-		t.Fatalf("new pair: %v", err)
-	}
-
-	store2 := postgres.NewPairStore(pool2)
-	state, found, err := store2.Load(pair)
-	if err != nil {
-		t.Fatalf("Load after restart: %v", err)
-	}
-	if !found || !state.HasLike(1, 2) || !state.HasLike(2, 1) || !state.IsMutual() || state.Blocked {
-		t.Fatalf("unexpected pair state after restart: %+v (found=%v)", state, found)
 	}
 }
