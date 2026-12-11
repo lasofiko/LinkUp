@@ -54,6 +54,7 @@ func TestRankingFallbackKeepsReadinessAndDiscovery(t *testing.T) {
 	server := httptest.NewServer(app.handler)
 	defer server.Close()
 	a := api{t: t, base: server.URL, client: &http.Client{Timeout: 2 * time.Second}}
+	waitReady(t, a)
 	// Отказ ranking при fallback не закрывает readiness и не ломает выдачу.
 	a.call(http.MethodGet, "/ready", 0, "", 200, nil)
 	resp, err := a.client.Do(mustRequest(t, http.MethodGet, server.URL+"/v1/me/discovery", "1"))

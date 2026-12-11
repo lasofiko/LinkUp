@@ -108,6 +108,20 @@ func TestRPCShutdown(t *testing.T) {
 				app.handler.ServeHTTP(w, r)
 			}))
 			defer server.Close()
+			// Дождаться двух фоновых проверок готовности перед активным RPC.
+			until := time.Now().Add(3 * time.Second)
+			for {
+				readyCtx, readyCancel := context.WithTimeout(context.Background(), time.Second)
+				readyErr := app.admission.Readiness(readyCtx)
+				readyCancel()
+				if readyErr == nil {
+					break
+				}
+				if time.Now().After(until) {
+					t.Fatalf("backend did not become ready: %v", readyErr)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
 			req, err := http.NewRequest(http.MethodGet, server.URL+"/v1/me/discovery", nil)
 			if err != nil {
 				t.Fatal(err)

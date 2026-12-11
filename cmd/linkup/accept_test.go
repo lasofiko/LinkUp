@@ -190,6 +190,24 @@ func waitReady(t *testing.T, a api) {
 	}
 }
 
+func waitNotReady(t *testing.T, a api) {
+	t.Helper()
+	until := time.Now().Add(6 * time.Second)
+	for {
+		resp, err := a.client.Get(a.base + "/ready")
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == 503 {
+				return
+			}
+		}
+		if time.Now().After(until) {
+			t.Fatal("backend readiness snapshot did not expire")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func TestAcceptMVP(t *testing.T) {
 	if os.Getenv("LINKUP_ACCEPT_MVP") != "1" {
 		t.Skip("run make accept-mvp for the mandatory PostgreSQL acceptance")
@@ -305,7 +323,8 @@ func TestAcceptMVP(t *testing.T) {
 	a.failure(http.MethodPut, "/v1/profiles/4", 4, edit, 409, "version_conflict")
 	// Actual DB connection failure and recovery, with correlation via request ID.
 	proxy.setOnline(false)
-	a.failure(http.MethodGet, "/readyz", 0, "", 503, "not_ready")
+	waitNotReady(t, a)
+	a.failure(http.MethodGet, "/ready", 0, "", 503, "not_ready")
 	incidentID := a.failure(http.MethodPut, "/v1/me/likes/5", 1, "", 503, "not_ready")
 	a.call(http.MethodGet, "/livez", 0, "", 200, nil)
 	if !logs.hasIncident(incidentID) {
@@ -321,6 +340,7 @@ func TestAcceptMVP(t *testing.T) {
 	if err := rpcServer.Close(); err != nil {
 		t.Fatal(err)
 	}
+	waitNotReady(t, a)
 	a.failure(http.MethodGet, "/readyz", 0, "", 503, "not_ready")
 	a.failure(http.MethodGet, "/v1/me/discovery", 1, "", 503, "not_ready")
 	_ = startRPC(t, rankingAddress, ranking.Service{})

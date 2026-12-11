@@ -90,7 +90,8 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRu
 
 	var profiles profilesStore = memory.NewProfiles(demoProfiles)
 	var pairs pairCommands = memory.NewPairStore()
-	var checkDB func(context.Context) error
+	var probeDB func(context.Context) error
+	var monitor *handler.ReadinessMonitor
 	if cfg.Store.Backend == "postgres" {
 		db, err := postgres.OpenDB(cfg.Store.DatabaseURL, postgres.PoolConfig{
 			MaxOpenConns:    cfg.Store.MaxOpenConns,
@@ -110,7 +111,7 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRu
 		}
 		profiles = postgres.NewProfileRepository(db)
 		pairs = postgres.NewPairStore(db)
-		checkDB = func(ctx context.Context) error {
+		probeDB = func(ctx context.Context) error {
 			if err := db.PingContext(ctx); err != nil {
 				return err
 			}
@@ -133,9 +134,9 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRu
 			checkRanking = client.Ping
 		}
 	}
-	admission := handler.NewAdmission(cfg.ActiveRequests, cfg.QueuedRequests, func(ctx context.Context) error {
-		if checkDB != nil {
-			if err := checkDB(ctx); err != nil {
+	probe := func(ctx context.Context) error {
+		if probeDB != nil {
+			if err := probeDB(ctx); err != nil {
 				return fmt.Errorf("db: %w", err)
 			}
 		}
@@ -145,7 +146,13 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRu
 			}
 		}
 		return nil
-	})
+	}
+	monitor = handler.NewReadinessMonitor(cfg.ReadinessInterval, cfg.ReadinessTTL, 2, probe)
+	monitor.Start(ctx)
+	cleanups.add(monitor.Stop)
+
+	admission := handler.NewAdmission(cfg.ActiveRequests, cfg.QueuedRequests, nil)
+	admission.SetMonitor(monitor)
 	business := http.NewServeMux()
 	business.Handle("GET /v1/me/discovery", handler.DiscoveryHandler(usecase.NewPairDiscoveryService(discovery, pairs)))
 	business.Handle("PUT /v1/me/likes/{targetID}", handler.LikeHandler(usecase.NewReactService(users, reactionProfiles{profileClient, profiles}, pairs)))
