@@ -133,7 +133,7 @@ func (r *ProfileRepository) UpdateProfile(
 	city string,
 	interests []domain.Interest,
 ) (result domain.Profile, err error) {
-	defer func() { err = transactionError(err, false) }()
+	defer func() { err = mapError(err) }()
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return domain.Profile{}, fmt.Errorf("start profile update: %w", err)
@@ -177,7 +177,7 @@ func (r *ProfileRepository) UpdateProfile(
 	}
 
 	if err := tx.Commit(); err != nil {
-		return domain.Profile{}, fmt.Errorf("commit profile %d update: %w", userID, transactionError(err, true))
+		return domain.Profile{}, mapCommitError(ctx, fmt.Errorf("commit profile %d update: %w", userID, err))
 	}
 	p.Interests = append([]domain.Interest{}, interests...)
 	return p, nil

@@ -125,6 +125,12 @@ func TestUpgradeFromSprint4Schema(t *testing.T) {
 	if !state.HasLike(1, 2) || state.HasLike(2, 1) || state.Blocked {
 		t.Fatalf("migrated like lost or twisted: %+v", state)
 	}
+	var firstID, secondID int64
+	if err := db.QueryRowContext(ctx,
+		"SELECT first_user_id, second_user_id FROM reactions WHERE from_user_id = 1 AND to_user_id = 2").Scan(&firstID, &secondID); err != nil ||
+		firstID != 1 || secondID != 2 {
+		t.Fatalf("migrated reaction pair columns: first=%d second=%d err=%v", firstID, secondID, err)
+	}
 
 	pair13, err := interaction.NewPair(1, 3)
 	if err != nil {
