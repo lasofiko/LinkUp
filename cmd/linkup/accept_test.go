@@ -266,13 +266,16 @@ func TestAcceptMVP(t *testing.T) {
 	// Stale card: the recipient blocks after the card is obtained.
 	a.visible(4, 5, true)
 	staleBlock := a.pair(http.MethodPut, "blocks", 5, 4)
-	if !staleBlock.Blocked || staleBlock.Liked || staleBlock.LikedBy {
+	if !staleBlock.Blocked || staleBlock.Liked || staleBlock.LikedBy || staleBlock.Mutual || staleBlock.MatchID != nil {
 		t.Fatalf("stale block: %+v", staleBlock)
 	}
+	beforeStaleLike := a.pair(http.MethodGet, "pairs", 4, 5)
+	if !beforeStaleLike.Blocked || beforeStaleLike.Liked || beforeStaleLike.LikedBy || beforeStaleLike.Mutual || beforeStaleLike.MatchID != nil {
+		t.Fatalf("pair before stale like: %+v", beforeStaleLike)
+	}
 	a.failure(http.MethodPut, "/v1/me/likes/5", 4, "", 403, "pair_blocked")
-	pair := a.pair(http.MethodGet, "pairs", 4, 5)
-	if !pair.Blocked || pair.Liked || pair.LikedBy || pair.MatchID != nil {
-		t.Fatalf("stale effect: %+v", pair)
+	if after := a.pair(http.MethodGet, "pairs", 4, 5); after != beforeStaleLike {
+		t.Fatalf("stale like changed pair: before=%+v after=%+v", beforeStaleLike, after)
 	}
 	a.visible(4, 5, false)
 	a.visible(5, 4, false)
@@ -287,13 +290,16 @@ func TestAcceptMVP(t *testing.T) {
 	a.failure(http.MethodPut, "/v1/profiles/4", 4, edit, 409, "version_conflict")
 	// Actual DB connection failure and recovery, with correlation via request ID.
 	proxy.setOnline(false)
-	a.failure(http.MethodGet, "/readyz", 0, "", 503, "not_ready")
+	readinessID := a.failure(http.MethodGet, "/readyz", 0, "", 503, "not_ready")
 	incidentID := a.failure(http.MethodPut, "/v1/me/likes/5", 1, "", 503, "not_ready")
 	a.call(http.MethodGet, "/livez", 0, "", 200, nil)
+	if readinessID == incidentID || !logs.hasIncident(readinessID) {
+		t.Fatalf("readiness response missing distinct log record: readiness_id=%s request_id=%s", readinessID, incidentID)
+	}
 	if !logs.hasIncident(incidentID) {
 		t.Fatal("incident missing from request log")
 	}
-	t.Logf("DB incident: HTTP 503 not_ready, readiness 503, request_id=%s", incidentID)
+	t.Logf("DB incident: HTTP 503 not_ready request_id=%s, readiness 503 not_ready request_id=%s", incidentID, readinessID)
 	proxy.setOnline(true)
 	waitReady(t, a)
 	if got := a.pair(http.MethodGet, "pairs", 1, 5); got.Liked || got.LikedBy {
