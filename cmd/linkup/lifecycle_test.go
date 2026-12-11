@@ -216,7 +216,10 @@ func TestPersistenceWithoutSeed(t *testing.T) {
 	}
 	// Повтор команды на новом экземпляре — no-op с тем же match_id.
 	repeated := a2.pair(http.MethodPut, "likes", 1, 4)
-	if repeated != got {
+	if repeated.TargetID != got.TargetID || repeated.Liked != got.Liked ||
+		repeated.LikedBy != got.LikedBy || repeated.Mutual != got.Mutual ||
+		repeated.Blocked != got.Blocked || repeated.MatchID == nil ||
+		*repeated.MatchID != *got.MatchID {
 		t.Fatalf("repeat after seedless restart: got %+v, want %+v", repeated, got)
 	}
 }

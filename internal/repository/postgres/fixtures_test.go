@@ -65,15 +65,17 @@ func TestSeedFixtures(t *testing.T) {
 	for _, p := range candidates {
 		ids[p.UserID] = true
 	}
-	// Исключаемы: недоступный 102, уже лайкнутый 104, match 105, заблокированный 106.
-	for _, excluded := range []int{FixtureUnavailableID, FixtureSingleLikeID, FixtureMatchedID, FixtureBlockedID} {
+	// Исключаемы: недоступный 102, взаимный match 105, заблокированный 106.
+	for _, excluded := range []int{FixtureUnavailableID, FixtureMatchedID, FixtureBlockedID} {
 		if ids[excluded] {
 			t.Fatalf("profile %d must be excluded from discovery: %v", excluded, ids)
 		}
 	}
-	// Подходящий с отсутствием реакций 103 присутствует.
-	if !ids[FixtureEmptyPairID] {
-		t.Fatalf("suitable profile %d missing from discovery: %v", FixtureEmptyPairID, ids)
+	// Подходящий 103 (без реакций) и 104 (входящий лайк — можно ответить) присутствуют.
+	for _, included := range []int{FixtureEmptyPairID, FixtureSingleLikeID} {
+		if !ids[included] {
+			t.Fatalf("profile %d must be visible in discovery: %v", included, ids)
+		}
 	}
 }
 
@@ -103,8 +105,12 @@ func TestCheckSchemaAndRedact(t *testing.T) {
 	}
 
 	dsn := "postgres://user:super-secret-pass@db.internal:5432/linkup?sslmode=disable"
-	if got := RedactDSN(dsn); strings.Contains(got, "super-secret-pass") || !strings.Contains(got, "***") {
-		t.Fatalf("RedactDSN leaked secret: %q", got)
+	if got := RedactDSN(dsn); strings.Contains(got, "super-secret-pass") || !strings.Contains(got, "user@db.internal:5432") {
+		t.Fatalf("RedactDSN leaked secret or broke host: %q", got)
+	}
+	keywordDSN := "host=db.internal port=5432 user=u password='kw secret' dbname=linkup"
+	if got := RedactDSN(keywordDSN); strings.Contains(got, "kw secret") || !strings.Contains(got, "password=[REDACTED]") {
+		t.Fatalf("RedactDSN keyword DSN leaked secret: %q", got)
 	}
 	if _, err := OpenDB(dsn, PoolConfig{}); err == nil || strings.Contains(err.Error(), "super-secret-pass") {
 		t.Fatalf("pool validation error leaked secret: %v", err)

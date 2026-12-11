@@ -93,8 +93,8 @@ func TestPGRevokeRepeatNoop(t *testing.T) {
 	}
 }
 
-// Промежуточный SQL-отказ на заблокированной паре: блокировка записана,
-// отзыв своего лайка падает при деактивации match — откат полный.
+// Промежуточный SQL-отказ на заблокированной паре: match уже деактивирован
+// блоком, сбой происходит на удалении реакции — откат полный.
 func TestPGRevokeRollbackOnMatchFailure(t *testing.T) {
 	f := newPGFixture(t, 1, 2)
 	ctx := context.Background()
@@ -103,19 +103,21 @@ func TestPGRevokeRollbackOnMatchFailure(t *testing.T) {
 	if _, err := f.blocks.Block(ctx, 1, 2); err != nil {
 		t.Fatal(err)
 	}
+	// Match уже деактивирован блокировкой, поэтому промежуточный сбой
+	// инжектируем на удалении собственной реакции — откат должен сохранить её.
 	if _, err := f.db.ExecContext(ctx, `
-		CREATE OR REPLACE FUNCTION fail_revoke_match() RETURNS trigger AS $$
-		BEGIN RAISE EXCEPTION 'injected revoke match failure'; END; $$ LANGUAGE plpgsql`); err != nil {
+		CREATE OR REPLACE FUNCTION fail_revoke_reaction() RETURNS trigger AS $$
+		BEGIN RAISE EXCEPTION 'injected revoke reaction failure'; END; $$ LANGUAGE plpgsql`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.db.ExecContext(ctx, `
-		CREATE TRIGGER trg_fail_revoke_match BEFORE UPDATE ON matches
-		FOR EACH ROW EXECUTE FUNCTION fail_revoke_match()`); err != nil {
+		CREATE TRIGGER trg_fail_revoke_reaction BEFORE DELETE ON reactions
+		FOR EACH ROW EXECUTE FUNCTION fail_revoke_reaction()`); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = f.db.ExecContext(context.Background(), "DROP TRIGGER IF EXISTS trg_fail_revoke_match ON matches")
-		_, _ = f.db.ExecContext(context.Background(), "DROP FUNCTION IF EXISTS fail_revoke_match()")
+		_, _ = f.db.ExecContext(context.Background(), "DROP TRIGGER IF EXISTS trg_fail_revoke_reaction ON reactions")
+		_, _ = f.db.ExecContext(context.Background(), "DROP FUNCTION IF EXISTS fail_revoke_reaction()")
 	})
 
 	before := f.mustLoad(t)

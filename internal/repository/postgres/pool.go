@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -101,17 +102,20 @@ func WaitForDB(ctx context.Context, db *sql.DB, budget, interval time.Duration) 
 	}
 }
 
-// RedactDSN маскирует пароль в строке подключения PostgreSQL.
+var keywordPasswordRE = regexp.MustCompile(`(?i)\b(password|pass|passwd)\s*=\s*('[^']*'|"[^"]*"|\S+)`)
+
+// RedactDSN убирает пароль из строки подключения PostgreSQL (как URL,
+// так и keyword-формата host=... password=...).
 func RedactDSN(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.User == nil {
-		return raw
+	if u, err := url.Parse(raw); err == nil && u.Scheme != "" {
+		if u.User != nil {
+			if _, ok := u.User.Password(); ok {
+				u.User = url.User(u.User.Username())
+			}
+		}
+		return u.String()
 	}
-	if _, ok := u.User.Password(); !ok {
-		return raw
-	}
-	u.User = url.UserPassword(u.User.Username(), "***")
-	return u.String()
+	return keywordPasswordRE.ReplaceAllString(raw, "${1}=[REDACTED]")
 }
 
 // redactError убирает пароль из текста ошибки: драйвер может включать
@@ -124,10 +128,23 @@ func redactError(err error, rawDSN string) error {
 	if redacted := RedactDSN(rawDSN); redacted != rawDSN {
 		msg = strings.ReplaceAll(msg, rawDSN, redacted)
 	}
+	var passwords []string
 	if u, parseErr := url.Parse(rawDSN); parseErr == nil && u.User != nil {
 		if pass, ok := u.User.Password(); ok && pass != "" {
-			msg = strings.ReplaceAll(msg, pass, "***")
+			passwords = append(passwords, pass)
 		}
+	}
+	for _, match := range keywordPasswordRE.FindAllStringSubmatch(rawDSN, -1) {
+		pass := match[2]
+		if len(pass) >= 2 && (pass[0] == '\'' || pass[0] == '"') {
+			pass = pass[1 : len(pass)-1]
+		}
+		if pass != "" {
+			passwords = append(passwords, pass)
+		}
+	}
+	for _, pass := range passwords {
+		msg = strings.ReplaceAll(msg, pass, "[REDACTED]")
 	}
 	if msg == err.Error() {
 		return err
