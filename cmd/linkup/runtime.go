@@ -21,9 +21,10 @@ import (
 )
 
 type appRuntime struct {
-	handler   http.Handler
-	admission *handler.Admission
-	close     func() error
+	handler     http.Handler
+	admission   *handler.Admission
+	stopMonitor func() error
+	close       func() error
 }
 
 // cleanupStack освобождает уже созданные ресурсы в обратном порядке.
@@ -173,8 +174,9 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRu
 	var once sync.Once
 	var closeErr error
 	return &appRuntime{
-		handler:   h,
-		admission: admission,
+		handler:     h,
+		admission:   admission,
+		stopMonitor: monitor.Stop,
 		close: func() error {
 			once.Do(func() { closeErr = cleanups.close() })
 			return closeErr

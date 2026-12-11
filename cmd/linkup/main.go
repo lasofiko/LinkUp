@@ -13,7 +13,6 @@ import (
 
 	"github.com/lasofiko/LinkUp/internal/config"
 	"github.com/lasofiko/LinkUp/internal/domain"
-	"github.com/lasofiko/LinkUp/internal/handler"
 	"github.com/lasofiko/LinkUp/internal/interaction"
 	"github.com/lasofiko/LinkUp/internal/usecase"
 )
@@ -71,6 +70,9 @@ func run() error {
 
 	select {
 	case err := <-serverErrors:
+		if err := app.close(); err != nil {
+			return errors.Join(fmt.Errorf("linkup server: %w", err), err)
+		}
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
@@ -82,13 +84,10 @@ func run() error {
 			slog.Duration("grace_period", cfg.LinkUp.ShutdownTimeout),
 		)
 
-		if err := shutdown(server, app.admission, cfg.LinkUp.ShutdownTimeout); err != nil {
-			logger.Warn("grace period exceeded, forcing server close", slog.Any("error", err))
+		// Shutdown имеет собственный контекст (сигнал уже отменён).
+		if err := shutdown(server, app, serverErrors, cfg.LinkUp.ShutdownTimeout); err != nil {
+			logger.Warn("shutdown forced or completed with errors", slog.Any("error", err))
 			return fmt.Errorf("linkup graceful shutdown: %w", err)
-		}
-
-		if err := <-serverErrors; err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("linkup server: %w", err)
 		}
 
 		logger.Info("LinkUp stopped")
@@ -96,15 +95,42 @@ func run() error {
 	}
 }
 
-func shutdown(server *http.Server, admission *handler.Admission, timeout time.Duration) error {
-	admission.Drain()
+// shutdown выполняет упорядоченную остановку:
+//  1. drain admission — новые запросы не принимаются, очередь отменяется;
+//  2. ожидание активных handlers до timeout (по умолчанию 10s);
+//  3. при истечении срока — принудительная отмена (server.Close);
+//  4. ожидание фактического выхода HTTP-сервера;
+//  5. остановка фонового monitor;
+//  6. закрытие клиентов и пула БД.
+func shutdown(server *http.Server, app *appRuntime, serverErrCh <-chan error, timeout time.Duration) error {
+	app.admission.Drain()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+
+	var shutdownErr error
 	if err := server.Shutdown(ctx); err != nil {
+		shutdownErr = err
+		// Принудительная отмена соединений не ждёт выхода handler-горутин:
+		// дожидаемся их через Admission.Wait() перед закрытием зависимостей.
 		_ = server.Close()
-		return err
 	}
-	return nil
+	app.admission.Wait()
+	if serverErrCh != nil {
+		select {
+		case err := <-serverErrCh:
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				shutdownErr = errors.Join(shutdownErr, fmt.Errorf("http server exit: %w", err))
+			}
+		default:
+		}
+	}
+	if err := app.stopMonitor(); err != nil {
+		shutdownErr = errors.Join(shutdownErr, fmt.Errorf("stop monitor: %w", err))
+	}
+	if err := app.close(); err != nil {
+		shutdownErr = errors.Join(shutdownErr, fmt.Errorf("close resources: %w", err))
+	}
+	return shutdownErr
 }
 
 var demoUsers = []domain.User{
