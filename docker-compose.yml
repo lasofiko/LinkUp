@@ -1,10 +1,23 @@
+name: linkup
+
+x-backend-env: &backend-env
+  LINKUP_STORE: postgres
+  DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/linkup?sslmode=disable
+  MIGRATIONS_DIR: /app/migrations
+  LINKUP_ACTIVE_REQUESTS: ${LINKUP_ACTIVE_REQUESTS:-4}
+  LINKUP_QUEUED_REQUESTS: ${LINKUP_QUEUED_REQUESTS:-8}
+  LINKUP_SHUTDOWN_TIMEOUT: 10s
+  LINKUP_DB_START_TIMEOUT: 15s
+  LINKUP_READINESS_INTERVAL: 1s
+  LINKUP_READINESS_TTL: 3s
+
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:17.2-alpine
     container_name: linkup-postgres
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: linkup
     ports:
       - "5432:5432"
@@ -16,6 +29,95 @@ services:
       interval: 2s
       timeout: 3s
       retries: 20
+    stop_grace_period: 10s
+
+  profile-api:
+    build:
+      context: .
+      target: profile-api
+    image: linkup/profile-api:0.1.0
+    environment:
+      PROFILE_API_ADDR: 0.0.0.0:8081
+    ports:
+      - "8081:8081"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/v1/profiles/1"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    stop_grace_period: 10s
+
+  ranking:
+    build:
+      context: .
+      target: ranking
+    image: linkup/ranking:0.1.0
+    environment:
+      RANKING_ADDR: 0.0.0.0:8082
+    ports:
+      - "8082:8082"
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "8082"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    stop_grace_period: 5s
+
+  backend:
+    build:
+      context: .
+      target: backend
+    image: linkup/backend:0.1.0
+    environment:
+      <<: *backend-env
+      LINKUP_ADDR: 0.0.0.0:8080
+      PROFILE_BASE_URL: http://profile-api:8081
+      LINKUP_RANKING_ADDR: ranking:8082
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./migrations:/app/migrations:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      profile-api:
+        condition: service_healthy
+      ranking:
+        condition: service_healthy
+    # Healthcheck на /live: backend жив даже до применения миграций
+    # (тогда /ready отвечает 503 not_ready, а после migrate — 200).
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/live"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    stop_grace_period: 15s
+
+  migrate:
+    build:
+      context: .
+      target: migrate
+    image: linkup/migrate:0.1.0
+    profiles: ["tools"]
+    environment:
+      <<: *backend-env
+    volumes:
+      - ./migrations:/app/migrations:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  fixtures:
+    build:
+      context: .
+      target: fixtures
+    image: linkup/fixtures:0.1.0
+    profiles: ["tools"]
+    environment:
+      <<: *backend-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 
 volumes:
   linkup-pgdata:

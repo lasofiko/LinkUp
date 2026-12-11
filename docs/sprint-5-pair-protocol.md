@@ -19,8 +19,10 @@
   якорная строка канонической пары: PK пары, `CHECK (first < second)`.
   `match_id` — ID сохранённого match, NULL пока пара ни разу не была
   взаимной; `ON DELETE SET NULL`.
-- `reactions(from_user_id, to_user_id)` — направленные лайки:
-  PK направления, `CHECK (from <> to)`.
+- `reactions(from_user_id, to_user_id, first_user_id, second_user_id)` —
+  направленные лайки: PK направления, `CHECK (from <> to)`,
+  `FK (first, second) → interaction_pairs` и `CHECK reactions_actor_in_pair`
+  (actor обязан быть участником пары, см. `012_reactions_pair_membership`).
 - `matches(...)` — базовая таблица sprint-4 (PK пары, `is_active`).
   Суррогатный `id` добавляет миграция `007_alter_matches_add_id`
   (PK id + `UNIQUE (first, second)`): ALTER отдельной миграцией, а не

@@ -1,12 +1,12 @@
 COMPOSE := docker compose
 LINKUP_TEST_DATABASE_URL ?= postgres://postgres:postgres@localhost:5432/linkup_test?sslmode=disable
 
-.PHONY: db-up db-down db-reset-test run test accept-mvp
+.PHONY: db-up db-down db-reset-test migrate fixtures migrate-check ready stack-up stack-down run test accept-mvp
 
-db-up: ## Поднять PostgreSQL (основная БД linkup + тестовая linkup_test)
-	$(COMPOSE) up -d --wait
+db-up: ## Поднять только PostgreSQL (основная БД linkup + тестовая linkup_test)
+	$(COMPOSE) up -d --wait postgres
 
-db-down: ## Остановить PostgreSQL (данные сохраняются в volume)
+db-down: ## Остановить стенд (данные сохраняются в volume)
 	$(COMPOSE) down
 
 db-reset-test: ## Полностью пересоздать ТОЛЬКО тестовую БД linkup_test
@@ -14,7 +14,23 @@ db-reset-test: ## Полностью пересоздать ТОЛЬКО тес�
 		-c "DROP DATABASE IF EXISTS linkup_test" \
 		-c "CREATE DATABASE linkup_test"
 
-run: ## Запустить сервер с PostgreSQL-хранилищем пар
+stack-up: ## Поднять весь стенд: postgres, profile-api, ranking, backend
+	$(COMPOSE) up -d --build --wait postgres profile-api ranking backend
+
+migrate: ## Применить миграции отдельной командой
+	$(COMPOSE) run --rm --no-deps migrate
+
+migrate-check: ## Проверить наличие схемы без применения миграций
+	$(COMPOSE) run --rm --no-deps migrate -check
+
+fixtures: ## Загрузить фикстуры приёмки (подходящий/исключаемые, лайк, match, блок)
+	$(COMPOSE) run --rm --no-deps fixtures
+
+ready: ## Проверить /live и /ready запущенного backend
+	@curl -fsS http://127.0.0.1:8080/live && echo
+	@curl -fsS http://127.0.0.1:8080/ready && echo
+
+run: ## Запустить backend локально (миграции заранее: make migrate)
 	LINKUP_STORE=postgres go run ./cmd/linkup
 
 test: ## Запустить все тесты (PostgreSQL обязательна)
