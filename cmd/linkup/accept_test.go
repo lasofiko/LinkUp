@@ -249,16 +249,17 @@ func TestAcceptMVP(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	start := func() (*appRuntime, *httptest.Server) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		app, err := newApp(ctx, cfg, logger)
+		// Монитор готовности живёт до app.close() и не должен зависеть
+		// от контекста конструирования: newApp сам ограничивает ожидание
+		// БД бюджетом DBStartTimeout.
+		app, err := newApp(context.Background(), cfg, logger)
 		if err != nil {
 			t.Fatal(err)
 		}
 		server := httptest.NewServer(app.handler)
 		t.Cleanup(func() {
 			server.Close()
-			app.close()
+			_ = app.close()
 		})
 		return app, server
 	}
@@ -347,11 +348,13 @@ func TestAcceptMVP(t *testing.T) {
 	waitReady(t, a)
 	// Recreate backend with the same real database; no state reset.
 	server.Close()
-	app.close()
+	_ = app.close()
 	_, server = start()
 	a.base = server.URL
 	waitReady(t, a)
-	if got := a.pair(http.MethodGet, "pairs", 1, 2); !got.Blocked || !got.Liked || !got.LikedBy || got.Mutual {
+	// Перед перезапуском отзыв после блока удалил реакцию 1->2, поэтому
+	// восстановленное состояние: blocked, liked=false, liked_by=true.
+	if got := a.pair(http.MethodGet, "pairs", 1, 2); !got.Blocked || got.Liked || !got.LikedBy || got.Mutual {
 		t.Fatalf("pair lost after restart: %+v", got)
 	}
 	var saved handler.ProfileResponse

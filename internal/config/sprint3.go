@@ -41,7 +41,7 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
-	profileAPI, err := loadHTTP("PROFILE_API", "127.0.0.1:8081")
+	profileAPI, err := LoadProfileAPIHTTP()
 	if err != nil {
 		return Config{}, err
 	}
@@ -128,6 +128,10 @@ func envBool(key string, fallback bool) (bool, error) {
 		return false, fmt.Errorf("%s: %w", key, err)
 	}
 	return parsed, nil
+}
+
+func LoadProfileAPIHTTP() (HTTPConfig, error) {
+	return loadHTTP("PROFILE_API", "127.0.0.1:8081")
 }
 
 func requestLimit(key string, fallback, minimum int) (int, error) {

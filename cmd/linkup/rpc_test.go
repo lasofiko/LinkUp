@@ -101,7 +101,7 @@ func TestRPCShutdown(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer app.close()
+			defer func() { _ = app.close() }()
 			finished := make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				defer close(finished)
