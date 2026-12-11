@@ -2,7 +2,6 @@ package postgres_test
 
 import (
 	"context"
-	"errors"
 	"os"
 	"sync"
 	"testing"
@@ -13,16 +12,20 @@ import (
 	"github.com/lasofiko/LinkUp/internal/repository/postgres"
 )
 
+func requireLinkupTestDatabaseURL(t *testing.T) string {
+	t.Helper()
+
+	dsn := os.Getenv("LINKUP_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set LINKUP_TEST_DATABASE_URL to run integration tests")
+	}
+	return dsn
+}
+
 func openTestPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		dsn = os.Getenv("DATABASE_URL")
-	}
-	if dsn == "" {
-		t.Skip("set TEST_DATABASE_URL or DATABASE_URL to run PostgreSQL integration tests")
-	}
+	dsn := requireLinkupTestDatabaseURL(t)
 
 	ctx := context.Background()
 	pool, err := postgres.NewPool(ctx, dsn)
@@ -187,22 +190,29 @@ func TestLike_RollbackOnApplyErrorPreservesExistingReverseLike(t *testing.T) {
 		t.Fatalf("seed reverse like: %v", err)
 	}
 
+	_, err := pool.Exec(ctx, `
+		ALTER TABLE matches
+		ADD CONSTRAINT chk_test_fail_match_write CHECK (false) NOT VALID
+	`)
+	if err != nil {
+		t.Fatalf("add test constraint on matches: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `
+			ALTER TABLE matches DROP CONSTRAINT IF EXISTS chk_test_fail_match_write
+		`)
+	})
+
 	pair, err := interaction.NewPair(1, 2)
 	if err != nil {
 		t.Fatalf("new pair: %v", err)
 	}
 
-	injectedErr := errors.New("injected failure before commit")
 	_, err = store.Update(ctx, pair, func(state interaction.State) (interaction.State, bool, error) {
-		next, _, applyErr := interaction.ApplyLike(state, 1, 2)
-		if applyErr != nil {
-			return interaction.State{}, false, applyErr
-		}
-		_ = next
-		return interaction.State{}, false, injectedErr
+		return interaction.ApplyLike(state, 1, 2)
 	})
-	if !errors.Is(err, injectedErr) {
-		t.Fatalf("expected injected error %v, got %v", injectedErr, err)
+	if err == nil {
+		t.Fatal("expected error when writing match after like insert, got nil")
 	}
 
 	if got := countRows(t, pool, `SELECT COUNT(*) FROM likes WHERE from_user_id = 1 AND to_user_id = 2`); got != 0 {
@@ -217,13 +227,7 @@ func TestLike_RollbackOnApplyErrorPreservesExistingReverseLike(t *testing.T) {
 }
 
 func TestLike_PersistsAcrossPoolRestart(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		dsn = os.Getenv("DATABASE_URL")
-	}
-	if dsn == "" {
-		t.Skip("set TEST_DATABASE_URL or DATABASE_URL to run PostgreSQL integration tests")
-	}
+	dsn := requireLinkupTestDatabaseURL(t)
 
 	ctx := context.Background()
 	pool1, err := postgres.NewPool(ctx, dsn)
