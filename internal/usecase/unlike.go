@@ -10,18 +10,22 @@ import (
 
 var ErrInvalidUnlikeID = errors.New("invalid unlike user id")
 
-// UnlikeService отзывает лайк актора (actorID -> targetID).
+// UnlikeService отзывает лайк актора (actorID -> targetID) — команда Revoke.
 //
 // Команда идёт через тот же протокол защиты пары, что лайк (ReactService)
 // и блокировка (BlockService): атомарный interaction.Commander.Update по
 // канонической паре, а для хранилищ без Update — Load/apply/Save.
 //
 // Зафиксированное поведение:
-//   - повторный отзыв и отзыв при отсутствии реакции — успешный no-op,
-//     состояние не меняется;
-//   - на заблокированной паре команда отклоняется с ErrPairBlocked,
-//     состояние не меняется;
-//   - реакция второй стороны сохраняется всегда.
+//   - удаляется только своя реакция (actorID -> targetID); реакция второй
+//     стороны сохраняется всегда;
+//   - активный match деактивируется той же транзакцией, строка match
+//     остаётся как история пары;
+//   - повторный отзыв и отзыв при отсутствии своей реакции — успешный
+//     no-op, состояние не меняется;
+//   - отзыв после блокировки разрешён: своя реакция удаляется, блокировка
+//     остаётся в силе, новые реакции на заблокированной паре по-прежнему
+//     отклоняются с ErrPairBlocked.
 type UnlikeService struct {
 	users EligibilityUserReader
 	store interaction.Store
@@ -53,9 +57,6 @@ func (s *UnlikeService) Unlike(ctx context.Context, actorID, targetID int) (inte
 	}
 
 	apply := func(state interaction.State) (interaction.State, bool, error) {
-		if state.Blocked {
-			return interaction.State{}, false, ErrPairBlocked
-		}
 		return interaction.ApplyUnlike(state, actorID, targetID)
 	}
 

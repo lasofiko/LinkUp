@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -24,8 +25,8 @@ var temporaryPGCodes = map[string]bool{
 }
 
 // mapError переводит ошибки выполнения запроса в общие ошибки хранилища.
-// Ошибки домена (ограничения целостности и т.п.) и отмена контекста
-// возвращаются без обёртки.
+// Ошибки ограничений целостности (23502/23503/23505/23514 с конкретным
+// ConstraintName) и отмена контекста возвращаются без обёртки.
 func mapError(err error) error {
 	if err == nil {
 		return nil
@@ -33,7 +34,9 @@ func mapError(err error) error {
 
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		if temporaryPGCodes[pgErr.Code] {
+		code := pgErr.Code
+		if temporaryPGCodes[code] || strings.HasPrefix(code, "08") ||
+			code == "57P01" || code == "57P02" || code == "57P03" {
 			return fmt.Errorf("%w: %w", repository.ErrTemporary, err)
 		}
 		return err
@@ -56,17 +59,20 @@ func mapError(err error) error {
 	return err
 }
 
-// mapCommitError классифицирует ошибку COMMIT: соединение могло оборваться
-// после отправки COMMIT, поэтому исход транзакции неизвестен и слепой
-// повтор команды недопустим — repository.ErrCommitUnknown.
-// sql.ErrTxDone означает, что транзакция уже завершена раньше
-// (программная ошибка), и возвращается без обёртки.
-func mapCommitError(err error) error {
+// mapCommitError отличает подтверждённый откат от неизвестного исхода COMMIT:
+//   - sql.ErrTxDone или отменённый контекст — транзакция завершена/откачена,
+//     изменения не зафиксированы (repository.ErrTransactionAborted);
+//   - прочая ошибка COMMIT (обрыв соединения и т.п.) — COMMIT мог дойти
+//     до PostgreSQL, исход неизвестен (repository.ErrCommitUnknown).
+func mapCommitError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
 	if errors.Is(err, sql.ErrTxDone) {
-		return err
+		return fmt.Errorf("%w: %w", repository.ErrTransactionAborted, err)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("%w: %w", repository.ErrTransactionAborted, errors.Join(ctxErr, err))
 	}
 	return fmt.Errorf("%w: %w", repository.ErrCommitUnknown, err)
 }

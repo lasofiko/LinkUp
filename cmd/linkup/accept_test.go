@@ -190,6 +190,24 @@ func waitReady(t *testing.T, a api) {
 	}
 }
 
+func waitNotReady(t *testing.T, a api) {
+	t.Helper()
+	until := time.Now().Add(6 * time.Second)
+	for {
+		resp, err := a.client.Get(a.base + "/ready")
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == 503 {
+				return
+			}
+		}
+		if time.Now().After(until) {
+			t.Fatal("backend readiness snapshot did not expire")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func TestAcceptMVP(t *testing.T) {
 	if os.Getenv("LINKUP_ACCEPT_MVP") != "1" {
 		t.Skip("run make accept-mvp for the mandatory PostgreSQL acceptance")
@@ -212,20 +230,36 @@ func TestAcceptMVP(t *testing.T) {
 	cfg.Store.MigrationsDir = "../../migrations"
 	cfg.ProfileBaseURL = profile.URL
 	cfg.RankingAddress = rankingAddress
+	// Миграции и демо-данные применяются отдельной командой до старта backend.
+	setupDB, err := postgres.NewDB(context.Background(), cfg.Store.DatabaseURL, postgres.DefaultPoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.Migrate(context.Background(), setupDB, cfg.Store.MigrationsDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.SeedUsers(context.Background(), setupDB, demoUsers); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.SeedProfiles(context.Background(), setupDB, demoProfiles); err != nil {
+		t.Fatal(err)
+	}
+	_ = setupDB.Close()
 	logs := &acceptLog{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	start := func() (*appRuntime, *httptest.Server) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		app, err := newApp(ctx, cfg, logger)
+		// Монитор готовности живёт до app.close() и не должен зависеть
+		// от контекста конструирования: newApp сам ограничивает ожидание
+		// БД бюджетом DBStartTimeout.
+		app, err := newApp(context.Background(), cfg, logger)
 		if err != nil {
 			t.Fatal(err)
 		}
 		server := httptest.NewServer(app.handler)
 		t.Cleanup(func() {
 			server.Close()
-			app.close()
+			_ = app.close()
 		})
 		return app, server
 	}
@@ -262,7 +296,10 @@ func TestAcceptMVP(t *testing.T) {
 	}
 	a.visible(1, 2, false)
 	a.visible(2, 1, false)
-	a.failure(http.MethodDelete, "/v1/me/likes/2", 1, "", 403, "pair_blocked")
+	revokedAfterBlock := a.pair(http.MethodDelete, "likes", 1, 2)
+	if !revokedAfterBlock.Blocked || revokedAfterBlock.Liked || !revokedAfterBlock.LikedBy || revokedAfterBlock.Mutual {
+		t.Fatalf("revoke after block: %+v", revokedAfterBlock)
+	}
 	// Stale card: the recipient blocks after the card is obtained.
 	a.visible(4, 5, true)
 	staleBlock := a.pair(http.MethodPut, "blocks", 5, 4)
@@ -287,7 +324,8 @@ func TestAcceptMVP(t *testing.T) {
 	a.failure(http.MethodPut, "/v1/profiles/4", 4, edit, 409, "version_conflict")
 	// Actual DB connection failure and recovery, with correlation via request ID.
 	proxy.setOnline(false)
-	a.failure(http.MethodGet, "/readyz", 0, "", 503, "not_ready")
+	waitNotReady(t, a)
+	a.failure(http.MethodGet, "/ready", 0, "", 503, "not_ready")
 	incidentID := a.failure(http.MethodPut, "/v1/me/likes/5", 1, "", 503, "not_ready")
 	a.call(http.MethodGet, "/livez", 0, "", 200, nil)
 	if !logs.hasIncident(incidentID) {
@@ -303,17 +341,20 @@ func TestAcceptMVP(t *testing.T) {
 	if err := rpcServer.Close(); err != nil {
 		t.Fatal(err)
 	}
+	waitNotReady(t, a)
 	a.failure(http.MethodGet, "/readyz", 0, "", 503, "not_ready")
 	a.failure(http.MethodGet, "/v1/me/discovery", 1, "", 503, "not_ready")
 	_ = startRPC(t, rankingAddress, ranking.Service{})
 	waitReady(t, a)
 	// Recreate backend with the same real database; no state reset.
 	server.Close()
-	app.close()
+	_ = app.close()
 	_, server = start()
 	a.base = server.URL
 	waitReady(t, a)
-	if got := a.pair(http.MethodGet, "pairs", 1, 2); !got.Blocked || !got.Liked || !got.LikedBy || got.Mutual {
+	// Перед перезапуском отзыв после блока удалил реакцию 1->2, поэтому
+	// восстановленное состояние: blocked, liked=false, liked_by=true.
+	if got := a.pair(http.MethodGet, "pairs", 1, 2); !got.Blocked || got.Liked || !got.LikedBy || got.Mutual {
 		t.Fatalf("pair lost after restart: %+v", got)
 	}
 	var saved handler.ProfileResponse

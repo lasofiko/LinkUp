@@ -188,3 +188,34 @@ func TestAdmissionNotReadySkipsBusiness(t *testing.T) {
 	codeIs(t, w, 503, "not_ready")
 	waitCapacity(t, a, 0)
 }
+
+func TestAdmissionWaitBlocksUntilHandlerExits(t *testing.T) {
+	a := NewAdmission(2, 1, nil)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	h := a.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(entered)
+		<-release
+	}))
+	go func() {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/business", nil))
+	}()
+	<-entered
+
+	waitReturned := make(chan struct{})
+	go func() {
+		a.Wait()
+		close(waitReturned)
+	}()
+	select {
+	case <-waitReturned:
+		t.Fatal("Wait returned while handler was still active")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-waitReturned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Wait did not unblock after handler exit")
+	}
+}

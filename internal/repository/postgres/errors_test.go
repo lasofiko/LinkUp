@@ -63,17 +63,26 @@ func TestMapError(t *testing.T) {
 func TestMapCommitError(t *testing.T) {
 	t.Parallel()
 
-	if got := mapCommitError(nil); got != nil {
+	if got := mapCommitError(context.Background(), nil); got != nil {
 		t.Fatalf("mapCommitError(nil) = %v", got)
 	}
 
-	if got := mapCommitError(sql.ErrTxDone); !errors.Is(got, sql.ErrTxDone) || repository.IsCommitUnknown(got) {
-		t.Fatalf("ErrTxDone must pass through without commit-unknown: %v", got)
+	// Подтверждённый откат: транзакция уже завершена или отменён контекст.
+	if got := mapCommitError(context.Background(), sql.ErrTxDone); !errors.Is(got, sql.ErrTxDone) ||
+		!repository.IsAborted(got) || repository.IsCommitUnknown(got) {
+		t.Fatalf("ErrTxDone must be confirmed rollback, not commit-unknown: %v", got)
+	}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := mapCommitError(canceledCtx, io.EOF); !repository.IsAborted(got) ||
+		!errors.Is(got, context.Canceled) || repository.IsCommitUnknown(got) {
+		t.Fatalf("canceled context before commit must be confirmed rollback: %v", got)
 	}
 
+	// Активный контекст + ошибка соединения при COMMIT: исход неизвестен.
 	for _, err := range []error{io.EOF, &net.DNSError{IsTimeout: true}, errors.New("connection reset")} {
-		got := mapCommitError(fmt.Errorf("commit: %w", err))
-		if !repository.IsCommitUnknown(got) {
+		got := mapCommitError(context.Background(), fmt.Errorf("commit: %w", err))
+		if !repository.IsCommitUnknown(got) || repository.IsAborted(got) {
 			t.Fatalf("IsCommitUnknown(%v) = false, want true", got)
 		}
 		if !errors.Is(got, err) {
@@ -82,5 +91,28 @@ func TestMapCommitError(t *testing.T) {
 		if repository.IsTemporary(got) {
 			t.Fatalf("commit outcome unknown must not be classified as temporary: %v", got)
 		}
+	}
+}
+
+func TestMapErrorSQLStates(t *testing.T) {
+	t.Parallel()
+
+	for _, code := range []string{"08006", "08001", "57P01", "57P03", "40001", "40P01", "55P03", "53300"} {
+		if got := mapError(&pgconn.PgError{Code: code}); !repository.IsTemporary(got) {
+			t.Fatalf("SQLSTATE %s must be temporary, got %v", code, got)
+		}
+	}
+	for _, code := range []string{"23505", "23503", "23514"} {
+		if got := mapError(&pgconn.PgError{Code: code}); repository.IsTemporary(got) {
+			t.Fatalf("integrity SQLSTATE %s must pass through, got %v", code, got)
+		}
+	}
+
+	constraintErr := &pgconn.PgError{Code: "23514", ConstraintName: "profiles_version_positive"}
+	if got := repository.SQLState(constraintErr); got != "23514" {
+		t.Fatalf("SQLState = %q", got)
+	}
+	if got := repository.Constraint(constraintErr); got != "profiles_version_positive" {
+		t.Fatalf("Constraint = %q", got)
 	}
 }

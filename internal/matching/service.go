@@ -13,12 +13,19 @@ type ProfileRepository interface {
 }
 
 type DiscoveryService struct {
-	repo ProfileRepository
-	rank func(context.Context, domain.Profile, []domain.Profile) ([]domain.Profile, error)
+	repo     ProfileRepository
+	rank     func(context.Context, domain.Profile, []domain.Profile) ([]domain.Profile, error)
+	fallback bool
 }
 
 func NewRPCDiscoveryService(repo ProfileRepository, rank func(context.Context, domain.Profile, []domain.Profile) ([]domain.Profile, error)) *DiscoveryService {
 	return &DiscoveryService{repo: repo, rank: rank}
+}
+
+// NewFallbackDiscoveryService использует локальный MatchCandidates при сбое
+// RPC ranking. При активном fallback отказ ranking не блокирует readiness.
+func NewFallbackDiscoveryService(repo ProfileRepository, rank func(context.Context, domain.Profile, []domain.Profile) ([]domain.Profile, error)) *DiscoveryService {
+	return &DiscoveryService{repo: repo, rank: rank, fallback: true}
 }
 
 func NewDiscoveryService(repo ProfileRepository) *DiscoveryService {
@@ -37,7 +44,13 @@ func (s *DiscoveryService) Recommend(ctx context.Context, userID int) ([]domain.
 	}
 
 	if s.rank != nil {
-		return s.rank(ctx, target, candidates)
+		result, err := s.rank(ctx, target, candidates)
+		if err == nil {
+			return result, nil
+		}
+		if !s.fallback || ctx.Err() != nil {
+			return nil, err
+		}
 	}
 	return MatchCandidates(target, candidates), nil
 }
