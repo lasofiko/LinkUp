@@ -15,7 +15,7 @@ func TestUnlikeHTTP(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("PUT /v1/me/likes/{targetID}", LikeHandler(usecase.NewReactService(f, f, f)))
 	mux.Handle("DELETE /v1/me/likes/{targetID}", UnlikeHandler(usecase.NewUnlikeService(f, f)))
-	h := IdentityMiddleware(mux)
+	mux.Handle("PUT /v1/me/blocks/{targetID}", BlockHandler(usecase.NewBlockService(f, &httpBlockStore{f: f})))
 
 	call := func(method, path, user string) (int, PairResponse) {
 		t.Helper()
@@ -24,7 +24,7 @@ func TestUnlikeHTTP(t *testing.T) {
 			r.Header.Set(DemoUserHeader, user)
 		}
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
+		IdentityMiddleware(mux).ServeHTTP(w, r)
 		var pair PairResponse
 		if w.Code == http.StatusOK {
 			if err := json.Unmarshal(w.Body.Bytes(), &pair); err != nil {
@@ -69,6 +69,24 @@ func TestUnlikeHTTP(t *testing.T) {
 	want := PairResponse{TargetID: 2, LikedBy: true}
 	if code != http.StatusOK || pair != want {
 		t.Fatalf("unlike from mutual: code=%d pair=%+v, want %+v", code, pair, want)
+	}
+
+	// Отзыв после блока разрешён: блок остаётся, реакция второй стороны сохраняется.
+	if code, _ := call("PUT", "/v1/me/likes/2", "1"); code != http.StatusOK {
+		t.Fatalf("like before block: code=%d", code)
+	}
+	if code, _ := call("PUT", "/v1/me/likes/1", "2"); code != http.StatusOK {
+		t.Fatalf("counter like before block: code=%d", code)
+	}
+	if code, pair := call("PUT", "/v1/me/blocks/2", "1"); code != http.StatusOK || !pair.Blocked {
+		t.Fatalf("block: code=%d pair=%+v", code, pair)
+	}
+	code, pair = call("DELETE", "/v1/me/likes/2", "1")
+	if code != http.StatusOK || pair != (PairResponse{TargetID: 2, LikedBy: true, Blocked: true}) {
+		t.Fatalf("revoke after block: code=%d pair=%+v", code, pair)
+	}
+	if code, _ := call("PUT", "/v1/me/likes/2", "1"); code != http.StatusForbidden {
+		t.Fatalf("new like after block must be forbidden: code=%d", code)
 	}
 }
 
@@ -127,14 +145,14 @@ func TestUnlikeHTTPBlockedPair(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 
-	var apiErr ErrorResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &apiErr); err != nil {
+	var resp PairResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if w.Code != http.StatusForbidden || apiErr.Code != "pair_blocked" {
-		t.Fatalf("status=%d error=%+v", w.Code, apiErr)
+	if w.Code != http.StatusOK || resp != (PairResponse{TargetID: 2, Blocked: true}) {
+		t.Fatalf("status=%d resp=%+v", w.Code, resp)
 	}
-	if f.saves != 0 {
-		t.Fatalf("blocked unlike must not save: saves=%d", f.saves)
+	if f.saves != 1 || f.states[pair] != (interaction.State{Pair: pair, Blocked: true}) {
+		t.Fatalf("revoke after block must save once: saves=%d state=%+v", f.saves, f.states[pair])
 	}
 }

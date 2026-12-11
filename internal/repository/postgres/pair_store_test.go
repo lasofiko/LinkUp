@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -217,13 +216,17 @@ func TestPGUnlikeBlockedPair(t *testing.T) {
 	}
 	blockedState := f.mustLoad(t)
 
-	if _, err := f.unlikes.Unlike(ctx, 1, 2); !errors.Is(err, usecase.ErrPairBlocked) {
-		t.Fatalf("expected ErrPairBlocked, got %v", err)
+	revoked, err := f.unlikes.Unlike(ctx, 1, 2)
+	if err != nil {
+		t.Fatalf("revoke after block must succeed: %v", err)
 	}
-	if got := f.mustLoad(t); got != blockedState {
-		t.Fatalf("blocked pair state changed: got %+v, want %+v", got, blockedState)
+	if revoked.HasLike(1, 2) || !revoked.HasLike(2, 1) || !revoked.Blocked || revoked.IsMutual() {
+		t.Fatalf("unexpected state after revoke: %+v", revoked)
 	}
-	// Блокировка уже деактивировала match (контракт BlockStore); отзыв это не меняет.
+	if got := f.mustLoad(t); got != revoked || got.MatchID != blockedState.MatchID {
+		t.Fatalf("blocked pair state mismatch: got %+v, want %+v", got, revoked)
+	}
+	// Match уже деактивирован блокировкой; отзыв сохраняет его неактивность.
 	if active, found, _ := f.store.MatchStatus(ctx, f.pair); !found || active {
 		t.Fatalf("match must stay inactive: active=%v found=%v", active, found)
 	}

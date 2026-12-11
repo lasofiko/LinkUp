@@ -262,7 +262,10 @@ func TestAcceptMVP(t *testing.T) {
 	}
 	a.visible(1, 2, false)
 	a.visible(2, 1, false)
-	a.failure(http.MethodDelete, "/v1/me/likes/2", 1, "", 403, "pair_blocked")
+	revokedAfterBlock := a.pair(http.MethodDelete, "likes", 1, 2)
+	if !revokedAfterBlock.Blocked || revokedAfterBlock.Liked || !revokedAfterBlock.LikedBy || revokedAfterBlock.Mutual {
+		t.Fatalf("revoke after block: %+v", revokedAfterBlock)
+	}
 	// Stale card: the recipient blocks after the card is obtained.
 	a.visible(4, 5, true)
 	staleBlock := a.pair(http.MethodPut, "blocks", 5, 4)
