@@ -30,6 +30,7 @@ func TestBlockHTTP(t *testing.T) {
 		{"/v1/me/blocks/2", "", "", 400},
 		{"/v1/me/blocks/1", "1", "", 409},
 		{"/v1/me/blocks/2", "1", "{}", 400},
+		{"/v1/me/blocks/2?actor=2", "1", "", 400},
 		{"/v1/me/blocks/3", "1", "", 404},
 		{"/v1/me/blocks/2", "3", "", 404},
 	} {
@@ -64,8 +65,51 @@ func TestBlockHTTP(t *testing.T) {
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, get)
 	var pair PairResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &pair); err != nil || w.Code != http.StatusOK || pair.Mutual {
+	if err := json.Unmarshal(w.Body.Bytes(), &pair); err != nil || w.Code != http.StatusOK || pair != (PairResponse{TargetID: 2, Blocked: true}) {
 		t.Fatalf("pair after block: status=%d pair=%+v err=%v", w.Code, pair, err)
+	}
+}
+
+func TestBlockHTTPPreservesMutualLikesAndReturnsCommonDTO(t *testing.T) {
+	f := newHTTPReactFixture()
+	mux := http.NewServeMux()
+	mux.Handle("PUT /v1/me/likes/{targetID}", LikeHandler(usecase.NewReactService(f, f, f)))
+	mux.Handle("PUT /v1/me/blocks/{targetID}", BlockHandler(usecase.NewBlockService(f, &httpBlockStore{f: f})))
+	mux.Handle("GET /v1/me/pairs/{targetID}", PairHandler(f))
+	h := IdentityMiddleware(mux)
+	for _, command := range []struct{ path, user string }{
+		{"/v1/me/likes/2", "1"}, {"/v1/me/likes/1", "2"},
+	} {
+		if code, _, _ := pairRequest(t, h, http.MethodPut, command.path, command.user, ""); code != 200 {
+			t.Fatalf("like: %d", code)
+		}
+	}
+	for _, command := range []struct {
+		method, path, user string
+		target             int
+	}{
+		{http.MethodPut, "/v1/me/blocks/2", "1", 2},
+		{http.MethodPut, "/v1/me/blocks/1", "2", 1},
+		{http.MethodGet, "/v1/me/pairs/2", "1", 2},
+	} {
+		req := httptest.NewRequest(command.method, command.path, nil)
+		req.Header.Set(DemoUserHeader, command.user)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		var fields map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &fields); err != nil || w.Code != 200 {
+			t.Fatalf("pair result: %d %s, %v", w.Code, w.Body.String(), err)
+		}
+		if len(fields) != 6 || fields["target_id"] != float64(command.target) || fields["liked"] != true ||
+			fields["liked_by"] != true || fields["mutual"] != false || fields["blocked"] != true {
+			t.Fatalf("unexpected pair fields: %v", fields)
+		}
+		if id, ok := fields["match_id"]; !ok || id != nil {
+			t.Fatalf("blocked match_id must be null: %v", fields)
+		}
+	}
+	if f.saves != 3 {
+		t.Fatalf("repeat block must not save: %d", f.saves)
 	}
 }
 

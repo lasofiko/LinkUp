@@ -22,6 +22,9 @@ var allEnvKeys = []string{
 	"PROFILE_BASE_URL",
 	"PROFILE_TIMEOUT",
 	"PROFILE_MAX_BODY",
+	"LINKUP_ACTIVE_REQUESTS",
+	"LINKUP_QUEUED_REQUESTS",
+	"LINKUP_RANKING_ADDR",
 }
 
 func clearEnv(t *testing.T) {
@@ -64,6 +67,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.ProfileMaxBody != 64<<10 {
 		t.Errorf("ProfileMaxBody=%d", cfg.ProfileMaxBody)
 	}
+	if cfg.ActiveRequests != 4 || cfg.QueuedRequests != 8 || cfg.RankingAddress != "127.0.0.1:8082" {
+		t.Errorf("admission defaults: %+v", cfg)
+	}
 }
 
 func TestLoadFromEnv(t *testing.T) {
@@ -80,6 +86,9 @@ func TestLoadFromEnv(t *testing.T) {
 	t.Setenv("PROFILE_BASE_URL", "https://profiles.example.com")
 	t.Setenv("PROFILE_TIMEOUT", "2s")
 	t.Setenv("PROFILE_MAX_BODY", "1024")
+	t.Setenv("LINKUP_ACTIVE_REQUESTS", "1")
+	t.Setenv("LINKUP_QUEUED_REQUESTS", "0")
+	t.Setenv("LINKUP_RANKING_ADDR", "local")
 
 	cfg, err := Load()
 	if err != nil {
@@ -105,6 +114,9 @@ func TestLoadFromEnv(t *testing.T) {
 		cfg.ProfileMaxBody != 1024 {
 		t.Errorf("Profile client: %+v", cfg)
 	}
+	if cfg.ActiveRequests != 1 || cfg.QueuedRequests != 0 || cfg.RankingAddress != "local" {
+		t.Errorf("admission config: %+v", cfg)
+	}
 }
 
 func TestLoadRejectsInvalidValues(t *testing.T) {
@@ -124,6 +136,8 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{"bad profile body limit", "PROFILE_MAX_BODY", "lots"},
 		{"negative profile body limit", "PROFILE_MAX_BODY", "-64"},
 		{"bad base URL scheme", "PROFILE_BASE_URL", "ftp://127.0.0.1:8081"},
+		{"zero active", "LINKUP_ACTIVE_REQUESTS", "0"},
+		{"negative queue", "LINKUP_QUEUED_REQUESTS", "-1"},
 		{"base URL without host", "PROFILE_BASE_URL", "http://"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -22,7 +22,7 @@ func newMiddlewareChain(logOutput *bytes.Buffer, echo *middlewareEcho) http.Hand
 
 	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		echo.called = true
-		echo.userID, _ = r.Context().Value(currentUserIDKey{}).(int)
+		echo.userID, _ = CurrentUserID(r.Context())
 		echo.requestID = RequestIDFromContext(r.Context())
 		writeJSON(w, http.StatusOK, map[string]int{"user_id": echo.userID})
 	})

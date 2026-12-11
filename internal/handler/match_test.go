@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -113,7 +114,7 @@ func TestPairHTTPFlow(t *testing.T) {
 	check := func(method, path, user string, want PairResponse, saves int) {
 		t.Helper()
 		status, got, _ := pairRequest(t, h, method, path, user, "")
-		if status != http.StatusOK || got != want || f.saves != saves {
+		if status != http.StatusOK || !reflect.DeepEqual(got, want) || f.saves != saves {
 			t.Fatalf("%s %s user=%s: status=%d pair=%+v saves=%d; want %+v, %d", method, path, user, status, got, f.saves, want, saves)
 		}
 	}
@@ -124,9 +125,10 @@ func TestPairHTTPFlow(t *testing.T) {
 	check("GET", "/v1/me/pairs/2", "1", forward, 1)
 	check("GET", "/v1/me/pairs/1", "2", reverse, 1)
 	check("PUT", "/v1/me/likes/2", "1", forward, 1)
-	check("PUT", "/v1/me/likes/1", "2", PairResponse{TargetID: 1, Liked: true, LikedBy: true, Mutual: true}, 2)
-	check("GET", "/v1/me/pairs/2", "1", PairResponse{TargetID: 2, Liked: true, LikedBy: true, Mutual: true}, 2)
-	check("PUT", "/v1/me/likes/1", "2", PairResponse{TargetID: 1, Liked: true, LikedBy: true, Mutual: true}, 2)
+	matchID := "1:2"
+	check("PUT", "/v1/me/likes/1", "2", PairResponse{TargetID: 1, Liked: true, LikedBy: true, Mutual: true, MatchID: &matchID}, 2)
+	check("GET", "/v1/me/pairs/2", "1", PairResponse{TargetID: 2, Liked: true, LikedBy: true, Mutual: true, MatchID: &matchID}, 2)
+	check("PUT", "/v1/me/likes/1", "2", PairResponse{TargetID: 1, Liked: true, LikedBy: true, Mutual: true, MatchID: &matchID}, 2)
 	if len(f.states) != 1 {
 		t.Fatalf("saved %d pairs; want 1", len(f.states))
 	}

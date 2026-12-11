@@ -90,13 +90,50 @@ func (r *ProfileRepository) GetProfile(ctx context.Context, userID int) (domain.
 	return p, nil
 }
 
+func (r *ProfileRepository) ListProfiles(ctx context.Context) ([]domain.Profile, error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, "SELECT user_id, city, available, version FROM profiles ORDER BY user_id")
+	if err != nil {
+		return nil, err
+	}
+	profiles := make([]domain.Profile, 0)
+	for rows.Next() {
+		var p domain.Profile
+		if err := rows.Scan(&p.UserID, &p.City, &p.Available, &p.Version); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		profiles = append(profiles, p)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	for i := range profiles {
+		profiles[i].Interests, err = readInterests(ctx, tx, profiles[i].UserID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return profiles, nil
+}
+
 func (r *ProfileRepository) UpdateProfile(
 	ctx context.Context,
 	userID int,
 	expectedVersion int64,
 	city string,
 	interests []domain.Interest,
-) (domain.Profile, error) {
+) (result domain.Profile, err error) {
+	defer func() { err = transactionError(err, false) }()
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return domain.Profile{}, fmt.Errorf("start profile update: %w", err)
@@ -140,7 +177,7 @@ func (r *ProfileRepository) UpdateProfile(
 	}
 
 	if err := tx.Commit(); err != nil {
-		return domain.Profile{}, fmt.Errorf("commit profile %d update: %w", userID, err)
+		return domain.Profile{}, fmt.Errorf("commit profile %d update: %w", userID, transactionError(err, true))
 	}
 	p.Interests = append([]domain.Interest{}, interests...)
 	return p, nil

@@ -4,31 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/lasofiko/LinkUp/internal/domain"
+	"github.com/lasofiko/LinkUp/internal/interaction"
+	"github.com/lasofiko/LinkUp/internal/profileclient"
+	"github.com/lasofiko/LinkUp/internal/usecase"
 	"io"
 	"net"
 	"net/http"
 	"strconv"
-
-	"github.com/lasofiko/LinkUp/internal/domain"
-	"github.com/lasofiko/LinkUp/internal/interaction"
-	"github.com/lasofiko/LinkUp/internal/profileclient"
-	"github.com/lasofiko/LinkUp/internal/repository/memory"
-	"github.com/lasofiko/LinkUp/internal/usecase"
 )
-
-type currentUserIDKey struct{}
-
-// WithCurrentUserID is the handoff from identity middleware to business handlers.
-func WithCurrentUserID(ctx context.Context, userID int) context.Context {
-	return context.WithValue(ctx, currentUserIDKey{}, userID)
-}
 
 func requestIDs(r *http.Request) (int, int, bool) {
 	if r.URL.RawQuery != "" {
 		return 0, 0, false
 	}
-	userID, ok := r.Context().Value(currentUserIDKey{}).(int)
-	if !ok || userID <= 0 {
+	userID, ok := CurrentUserID(r.Context())
+	if !ok {
 		return 0, 0, false
 	}
 	target, ok := positiveID(r.PathValue("targetID"))
@@ -57,11 +48,18 @@ func emptyBody(r *http.Request) bool {
 }
 
 func pairDTO(userID, targetID int, state interaction.State) PairResponse {
+	var matchID *string
+	if state.IsMutual() {
+		id := strconv.Itoa(state.Pair.FirstUserID) + ":" + strconv.Itoa(state.Pair.SecondUserID)
+		matchID = &id
+	}
 	return PairResponse{
 		TargetID: targetID,
 		Liked:    state.HasLike(userID, targetID),
 		LikedBy:  state.HasLike(targetID, userID),
 		Mutual:   state.IsMutual(),
+		Blocked:  state.Blocked,
+		MatchID:  matchID,
 	}
 }
 
@@ -72,21 +70,40 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
+	if recorder, ok := w.(*captureWriter); ok {
+		recorder.code = code
+	}
 	writeJSON(w, status, ErrorResponse{Code: code, Message: message})
 }
 
 func writeHandlerError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, domain.ErrNotReady):
+		writeError(w, http.StatusServiceUnavailable, "not_ready", "backend is not ready")
+	case errors.Is(err, domain.ErrOverloaded):
+		writeError(w, http.StatusServiceUnavailable, "overloaded", "request queue is full")
+	case errors.Is(err, domain.ErrCommitUnconfirmed):
+		writeError(w, http.StatusServiceUnavailable, "commit_unconfirmed", "commit outcome is unknown; check current state")
+	case errors.Is(err, domain.ErrTransactionRetryable):
+		writeError(w, http.StatusServiceUnavailable, "transaction_retryable", "transaction failed; retry the request")
+	case errors.Is(err, usecase.ErrInvalidBlockID), errors.Is(err, usecase.ErrInvalidUnlikeID), errors.Is(err, interaction.ErrInvalidPair), errors.Is(err, domain.ErrInvalidProfileEdit):
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
 	case errors.Is(err, usecase.ErrPairBlocked):
 		writeError(w, http.StatusForbidden, "pair_blocked", "pair is blocked")
 	case errors.Is(err, usecase.ErrReactionUnavailable):
 		writeError(w, http.StatusForbidden, "reaction_unavailable", "reaction is unavailable")
-	case errors.Is(err, domain.ErrUserNotFound), errors.Is(err, memory.ErrUserNotFound), errors.Is(err, domain.ErrProfileNotFound):
+	case errors.Is(err, domain.ErrUserNotFound), errors.Is(err, domain.ErrProfileNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "required user or profile was not found")
+	case errors.Is(err, domain.ErrProfileForbidden):
+		writeError(w, http.StatusForbidden, "forbidden", "cannot edit another user's profile")
+	case errors.Is(err, domain.ErrVersionConflict):
+		writeError(w, http.StatusConflict, "version_conflict", "profile has a newer version")
 	case errors.Is(err, interaction.ErrSameUser):
 		writeError(w, http.StatusConflict, "invalid_transition", "cannot interact with yourself")
 	case errors.Is(err, profileclient.ErrTimeout):
 		writeError(w, http.StatusGatewayTimeout, "dependency_timeout", "profile service timed out")
+	case errors.Is(err, context.DeadlineExceeded):
+		writeError(w, http.StatusGatewayTimeout, "dependency_timeout", "command timed out")
 	case errors.Is(err, profileclient.ErrDependency):
 		var netErr net.Error
 		if errors.As(err, &netErr) && netErr.Timeout() {
@@ -108,7 +125,7 @@ func LikeHandler(reactions Reactions) http.Handler {
 			return
 		}
 		if userID == targetID {
-			writeError(w, http.StatusConflict, "invalid_transition", "cannot interact with yourself")
+			writeHandlerError(w, interaction.ErrSameUser)
 			return
 		}
 		state, err := reactions.React(r.Context(), userID, targetID)
@@ -133,7 +150,7 @@ func PairHandler(pairs Pairs) http.Handler {
 			writeHandlerError(w, err)
 			return
 		}
-		state, found, err := pairs.Load(pair)
+		state, found, err := interaction.ReadState(r.Context(), pairs, pair)
 		if err != nil {
 			writeHandlerError(w, err)
 			return
