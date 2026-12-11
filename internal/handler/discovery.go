@@ -52,23 +52,23 @@ func DiscoveryHandler(disc Discovery) http.Handler {
 		limit := 20
 		if query.Has("limit") {
 			val := query.Get("limit")
-			o_Limit, err := strconv.Atoi(val)
-			if err != nil || o_Limit < 1 || o_Limit > 50 {
+			parsedLimit, err := strconv.Atoi(val)
+			if err != nil || parsedLimit < 1 || parsedLimit > 50 {
 				writeError(w, http.StatusBadRequest, "invalid_request", "invalid limit")
 				return
 			}
-			limit = o_Limit
+			limit = parsedLimit
 		}
 
 		offset := 0
 		if query.Has("offset") {
 			val := query.Get("offset")
-			o_Offset, err := strconv.Atoi(val)
-			if err != nil || o_Offset < 0 {
+			parsedOffset, err := strconv.Atoi(val)
+			if err != nil || parsedOffset < 0 {
 				writeError(w, http.StatusBadRequest, "invalid_request", "invalid offset")
 				return
 			}
-			offset = o_Offset
+			offset = parsedOffset
 		}
 
 		profiles, err := disc.Discover(r.Context(), userID)
@@ -107,13 +107,13 @@ func DiscoveryHandler(disc Discovery) http.Handler {
 			paged = filtered[offset:end]
 		}
 
-		Items := make([]DiscoveryItem, 0, len(paged))
+		items := make([]DiscoveryItem, 0, len(paged))
 		for _, p := range paged {
 			ints := make([]string, len(p.Interests))
 			for i, inter := range p.Interests {
 				ints[i] = string(inter)
 			}
-			Items = append(Items, DiscoveryItem{
+			items = append(items, DiscoveryItem{
 				UserID:    p.UserID,
 				City:      p.City,
 				Interests: ints,
@@ -121,7 +121,7 @@ func DiscoveryHandler(disc Discovery) http.Handler {
 		}
 
 		resp := DiscoveryResponse{
-			Items:  Items,
+			Items:  items,
 			Limit:  limit,
 			Offset: offset,
 		}
