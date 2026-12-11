@@ -190,8 +190,8 @@ func TestPersistenceWithoutSeed(t *testing.T) {
 
 	app1, a1 := start()
 	waitReady(t, a1)
-	match := a1.pair(http.MethodPut, "likes", 1, 4)
-	match = a1.pair(http.MethodPut, "likes", 4, 1)
+	_ = a1.pair(http.MethodPut, "likes", 1, 4)
+	match := a1.pair(http.MethodPut, "likes", 4, 1)
 	if match.MatchID == nil {
 		t.Fatal("match was not created")
 	}
