@@ -212,6 +212,21 @@ func TestAcceptMVP(t *testing.T) {
 	cfg.Store.MigrationsDir = "../../migrations"
 	cfg.ProfileBaseURL = profile.URL
 	cfg.RankingAddress = rankingAddress
+	// Миграции и демо-данные применяются отдельной командой до старта backend.
+	setupDB, err := postgres.NewDB(context.Background(), cfg.Store.DatabaseURL, postgres.DefaultPoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.Migrate(context.Background(), setupDB, cfg.Store.MigrationsDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.SeedUsers(context.Background(), setupDB, demoUsers); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.SeedProfiles(context.Background(), setupDB, demoProfiles); err != nil {
+		t.Fatal(err)
+	}
+	_ = setupDB.Close()
 	logs := &acceptLog{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	start := func() (*appRuntime, *httptest.Server) {

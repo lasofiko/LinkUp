@@ -19,16 +19,20 @@ type HTTPConfig struct {
 }
 
 type Config struct {
-	LinkUp         HTTPConfig
-	ProfileAPI     HTTPConfig
-	CommandTimeout time.Duration
-	ProfileBaseURL string
-	ProfileTimeout time.Duration
-	ProfileMaxBody int64
-	Store          StoreConfig
-	ActiveRequests int
-	QueuedRequests int
-	RankingAddress string
+	LinkUp            HTTPConfig
+	ProfileAPI        HTTPConfig
+	CommandTimeout    time.Duration
+	ProfileBaseURL    string
+	ProfileTimeout    time.Duration
+	ProfileMaxBody    int64
+	Store             StoreConfig
+	ActiveRequests    int
+	QueuedRequests    int
+	RankingAddress    string
+	RankingFallback   bool
+	DBStartTimeout    time.Duration
+	ReadinessInterval time.Duration
+	ReadinessTTL      time.Duration
 }
 
 func Load() (Config, error) {
@@ -75,18 +79,55 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	rankingFallback, err := envBool("LINKUP_RANKING_FALLBACK", false)
+	if err != nil {
+		return Config{}, err
+	}
+	dbStartTimeout, err := envDuration("LINKUP_DB_START_TIMEOUT", 15*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+	readinessInterval, err := envDuration("LINKUP_READINESS_INTERVAL", time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+	readinessTTL, err := envDuration("LINKUP_READINESS_TTL", 3*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+	if readinessTTL <= readinessInterval {
+		return Config{}, fmt.Errorf("LINKUP_READINESS_TTL (%s) must exceed LINKUP_READINESS_INTERVAL (%s)",
+			readinessTTL, readinessInterval)
+	}
+
 	return Config{
-		LinkUp:         linkUp,
-		ProfileAPI:     profileAPI,
-		CommandTimeout: commandTimeout,
-		ProfileBaseURL: baseURL,
-		ProfileTimeout: profileTimeout,
-		ProfileMaxBody: profileMaxBody,
-		Store:          store,
-		ActiveRequests: active,
-		QueuedRequests: queued,
-		RankingAddress: envString("LINKUP_RANKING_ADDR", "127.0.0.1:8082"),
+		LinkUp:            linkUp,
+		ProfileAPI:        profileAPI,
+		CommandTimeout:    commandTimeout,
+		ProfileBaseURL:    baseURL,
+		ProfileTimeout:    profileTimeout,
+		ProfileMaxBody:    profileMaxBody,
+		Store:             store,
+		ActiveRequests:    active,
+		QueuedRequests:    queued,
+		RankingAddress:    envString("LINKUP_RANKING_ADDR", "127.0.0.1:8082"),
+		RankingFallback:   rankingFallback,
+		DBStartTimeout:    dbStartTimeout,
+		ReadinessInterval: readinessInterval,
+		ReadinessTTL:      readinessTTL,
 	}, nil
+}
+
+func envBool(key string, fallback bool) (bool, error) {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", key, err)
+	}
+	return parsed, nil
 }
 
 func requestLimit(key string, fallback, minimum int) (int, error) {

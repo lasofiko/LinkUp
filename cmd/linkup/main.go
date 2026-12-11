@@ -42,7 +42,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	defer app.close()
+	defer func() {
+		if err := app.close(); err != nil {
+			logger.Warn("cleanup completed with errors", slog.Any("error", err))
+		}
+	}()
 
 	server := &http.Server{
 		Addr:              cfg.LinkUp.Address,

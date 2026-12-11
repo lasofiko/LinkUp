@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/lasofiko/LinkUp/internal/config"
 	"github.com/lasofiko/LinkUp/internal/domain"
@@ -21,7 +23,31 @@ import (
 type appRuntime struct {
 	handler   http.Handler
 	admission *handler.Admission
-	close     func()
+	close     func() error
+}
+
+// cleanupStack освобождает уже созданные ресурсы в обратном порядке.
+// При ошибке старта исходная ошибка и ошибки очистки объединяются через
+// errors.Join, чтобы ни одна не потерялась.
+type cleanupStack struct {
+	fns []func() error
+}
+
+func (c *cleanupStack) add(fn func() error) {
+	if fn != nil {
+		c.fns = append(c.fns, fn)
+	}
+}
+
+func (c *cleanupStack) close() error {
+	var errs []error
+	for i := len(c.fns) - 1; i >= 0; i-- {
+		if err := c.fns[i](); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	c.fns = nil
+	return errors.Join(errs...)
 }
 
 type profilesStore interface {
@@ -49,19 +75,24 @@ func (p reactionProfiles) GetProfile(ctx context.Context, userID int) (domain.Pr
 	return local, nil
 }
 
+// newApp собирает backend. Миграции и фикстуры не применяются автоматически:
+// это отдельные команды cmd/migrate и cmd/fixtures. При отсутствии схемы
+// процесс стартует live, но readiness остаётся false, а бизнес-операции
+// отвечают 503 not_ready.
 func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRuntime, error) {
+	var cleanups cleanupStack
 	users := memory.NewUserRepository()
 	for _, user := range demoUsers {
 		if err := users.Create(user); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("seed demo user: %w", err)
 		}
 	}
+
 	var profiles profilesStore = memory.NewProfiles(demoProfiles)
 	var pairs pairCommands = memory.NewPairStore()
 	var checkDB func(context.Context) error
-	closeStore := func() {}
 	if cfg.Store.Backend == "postgres" {
-		db, err := postgres.NewDB(ctx, cfg.Store.DatabaseURL, postgres.PoolConfig{
+		db, err := postgres.OpenDB(cfg.Store.DatabaseURL, postgres.PoolConfig{
 			MaxOpenConns:    cfg.Store.MaxOpenConns,
 			MaxIdleConns:    cfg.Store.MaxIdleConns,
 			ConnMaxLifetime: cfg.Store.ConnMaxLifetime,
@@ -69,39 +100,38 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRu
 		if err != nil {
 			return nil, err
 		}
-		if err := postgres.Migrate(ctx, db, cfg.Store.MigrationsDir); err != nil {
-			_ = db.Close()
-			return nil, err
+		cleanups.add(db.Close)
+		waitBudget := cfg.DBStartTimeout
+		if waitBudget <= 0 {
+			waitBudget = 15 * time.Second
 		}
-		if err := postgres.SeedUsers(ctx, db, demoUsers); err != nil {
-			_ = db.Close()
-			return nil, err
-		}
-		if err := postgres.SeedProfiles(ctx, db, demoProfiles); err != nil {
-			_ = db.Close()
-			return nil, err
+		if err := postgres.WaitForDB(ctx, db, waitBudget, 200*time.Millisecond); err != nil {
+			return nil, errors.Join(err, cleanups.close())
 		}
 		profiles = postgres.NewProfileRepository(db)
 		pairs = postgres.NewPairStore(db)
-		checkDB = db.PingContext
-		var once sync.Once
-		closeStore = func() {
-			once.Do(func() {
-				_ = db.Close()
-			})
+		checkDB = func(ctx context.Context) error {
+			if err := db.PingContext(ctx); err != nil {
+				return err
+			}
+			return postgres.CheckSchema(ctx, db)
 		}
 	}
+
 	profileClient, err := profileclient.NewClient(cfg.ProfileBaseURL, &http.Client{Timeout: cfg.ProfileTimeout}, cfg.ProfileMaxBody)
 	if err != nil {
-		closeStore()
-		return nil, err
+		return nil, errors.Join(fmt.Errorf("create profile client: %w", err), cleanups.close())
 	}
 	discovery := matching.NewDiscoveryService(profiles)
 	var checkRanking func(context.Context) error
 	if cfg.RankingAddress != "local" {
 		client := ranking.Client{Address: cfg.RankingAddress}
-		discovery = matching.NewRPCDiscoveryService(profiles, client.Rank)
-		checkRanking = client.Ping
+		if cfg.RankingFallback {
+			discovery = matching.NewFallbackDiscoveryService(profiles, client.Rank)
+		} else {
+			discovery = matching.NewRPCDiscoveryService(profiles, client.Rank)
+			checkRanking = client.Ping
+		}
 	}
 	admission := handler.NewAdmission(cfg.ActiveRequests, cfg.QueuedRequests, func(ctx context.Context) error {
 		if checkDB != nil {
@@ -126,9 +156,21 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRu
 	business.Handle("GET /v1/profiles/{userID}", handler.GetProfileHandler(profileService))
 	business.Handle("PUT /v1/profiles/{userID}", handler.UpdateProfileHandler(profileService))
 	root := http.NewServeMux()
+	root.HandleFunc("GET /live", admission.Health)
+	root.HandleFunc("GET /ready", admission.Health)
 	root.HandleFunc("GET /livez", admission.Health)
 	root.HandleFunc("GET /readyz", admission.Health)
 	root.Handle("/", admission.Middleware(handler.IdentityMiddleware(business)))
 	h := handler.RequestIDMiddleware(handler.LoggingMiddleware(logger)(handler.TimeoutMiddleware(cfg.CommandTimeout)(root)))
-	return &appRuntime{handler: h, admission: admission, close: closeStore}, nil
+
+	var once sync.Once
+	var closeErr error
+	return &appRuntime{
+		handler:   h,
+		admission: admission,
+		close: func() error {
+			once.Do(func() { closeErr = cleanups.close() })
+			return closeErr
+		},
+	}, nil
 }
