@@ -1,9 +1,8 @@
 package handler
 
 import (
-	"encoding/json"
-	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -17,13 +16,17 @@ func DiscoveryHandler(disc Discovery) http.Handler {
 			return
 		}
 
-		userID, ok := r.Context().Value(currentUserIDKey{}).(int)
-		if !ok || userID <= 0 {
+		userID, ok := CurrentUserID(r.Context())
+		if !ok {
 			writeError(w, http.StatusBadRequest, "invalid_request", "no known user id")
 			return
 		}
 
-		query := r.URL.Query()
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", "invalid query")
+			return
+		}
 		allowedParams := map[string]bool{"interest": true, "limit": true, "offset": true}
 
 		for key, vals := range query {
@@ -31,7 +34,7 @@ func DiscoveryHandler(disc Discovery) http.Handler {
 				writeError(w, http.StatusBadRequest, "invalid_request", "unknown query parameter: "+key)
 				return
 			}
-			if len(vals) > 1 {
+			if len(vals) != 1 {
 				writeError(w, http.StatusBadRequest, "invalid_request", "repeated query parameter: "+key)
 				return
 			}
@@ -39,19 +42,18 @@ func DiscoveryHandler(disc Discovery) http.Handler {
 
 		var interestFilter string
 		if query.Has("interest") {
-			val := strings.TrimSpace(query.Get("interest"))
-			if val == "" {
-				writeError(w, http.StatusBadRequest, "invalid_request", "empty interest parameter")
+			interestFilter = strings.TrimSpace(query.Get("interest"))
+			if interestFilter == "" {
+				writeError(w, http.StatusBadRequest, "invalid_request", "invalid interest")
 				return
 			}
-			interestFilter = val
 		}
 
 		limit := 20
 		if query.Has("limit") {
 			val := query.Get("limit")
 			parsedLimit, err := strconv.Atoi(val)
-			if val == "" || err != nil || parsedLimit < 1 || parsedLimit > 50 {
+			if err != nil || parsedLimit < 1 || parsedLimit > 50 {
 				writeError(w, http.StatusBadRequest, "invalid_request", "invalid limit")
 				return
 			}
@@ -62,7 +64,7 @@ func DiscoveryHandler(disc Discovery) http.Handler {
 		if query.Has("offset") {
 			val := query.Get("offset")
 			parsedOffset, err := strconv.Atoi(val)
-			if val == "" || err != nil || parsedOffset < 0 {
+			if err != nil || parsedOffset < 0 {
 				writeError(w, http.StatusBadRequest, "invalid_request", "invalid offset")
 				return
 			}
@@ -71,7 +73,7 @@ func DiscoveryHandler(disc Discovery) http.Handler {
 
 		profiles, err := disc.Discover(r.Context(), userID)
 		if err != nil {
-			handleDiscoveryError(w, err)
+			writeHandlerError(w, err)
 			return
 		}
 
@@ -124,16 +126,6 @@ func DiscoveryHandler(disc Discovery) http.Handler {
 			Offset: offset,
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(resp)
+		writeJSON(w, http.StatusOK, resp)
 	})
-}
-
-func handleDiscoveryError(w http.ResponseWriter, err error) {
-	if errors.Is(err, domain.ErrUserNotFound) || errors.Is(err, domain.ErrProfileNotFound) {
-		writeError(w, http.StatusNotFound, "not_found", "user not found")
-		return
-	}
-	writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 }

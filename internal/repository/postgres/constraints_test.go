@@ -26,8 +26,14 @@ func assertPGCode(t *testing.T, err error, code string) {
 func TestConstraints(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
+	run := func(name string, test func(*testing.T)) {
+		t.Run(name, func(t *testing.T) {
+			resetTestTables(t, pool)
+			test(t)
+		})
+	}
 
-	t.Run("users: UNIQUE email", func(t *testing.T) {
+	run("users: UNIQUE email", func(t *testing.T) {
 		if _, err := pool.Exec(ctx, "INSERT INTO users (id, name, email) VALUES (1, 'a', 'a@test.dev')"); err != nil {
 			t.Fatalf("first insert: %v", err)
 		}
@@ -35,17 +41,17 @@ func TestConstraints(t *testing.T) {
 		assertPGCode(t, err, "23505")
 	})
 
-	t.Run("users: CHECK name not empty", func(t *testing.T) {
+	run("users: CHECK name not empty", func(t *testing.T) {
 		_, err := pool.Exec(ctx, "INSERT INTO users (name, email) VALUES ('', 'empty@test.dev')")
 		assertPGCode(t, err, "23514")
 	})
 
-	t.Run("users: NOT NULL name", func(t *testing.T) {
+	run("users: NOT NULL name", func(t *testing.T) {
 		_, err := pool.Exec(ctx, "INSERT INTO users (name) VALUES (NULL)")
 		assertPGCode(t, err, "23502")
 	})
 
-	t.Run("likes: PRIMARY KEY direction", func(t *testing.T) {
+	run("likes: PRIMARY KEY direction", func(t *testing.T) {
 		createUser(t, pool, 1, "a")
 		createUser(t, pool, 2, "b")
 		if _, err := pool.Exec(ctx, "INSERT INTO likes (from_user_id, to_user_id) VALUES (1, 2)"); err != nil {
@@ -55,33 +61,33 @@ func TestConstraints(t *testing.T) {
 		assertPGCode(t, err, "23505")
 	})
 
-	t.Run("likes: CHECK no self like", func(t *testing.T) {
+	run("likes: CHECK no self like", func(t *testing.T) {
 		createUser(t, pool, 1, "solo")
 		_, err := pool.Exec(ctx, "INSERT INTO likes (from_user_id, to_user_id) VALUES (1, 1)")
 		assertPGCode(t, err, "23514")
 	})
 
-	t.Run("likes: FK to users", func(t *testing.T) {
+	run("likes: FK to users", func(t *testing.T) {
 		createUser(t, pool, 1, "a")
 		_, err := pool.Exec(ctx, "INSERT INTO likes (from_user_id, to_user_id) VALUES (1, 999999)")
 		assertPGCode(t, err, "23503")
 	})
 
-	t.Run("pair_blocks: CHECK canonical order", func(t *testing.T) {
+	run("pair_blocks: CHECK canonical order", func(t *testing.T) {
 		createUser(t, pool, 1, "a")
 		createUser(t, pool, 2, "b")
 		_, err := pool.Exec(ctx, "INSERT INTO pair_blocks (first_user_id, second_user_id) VALUES (2, 1)")
 		assertPGCode(t, err, "23514")
 	})
 
-	t.Run("matches: CHECK canonical order", func(t *testing.T) {
+	run("matches: CHECK canonical order", func(t *testing.T) {
 		createUser(t, pool, 1, "a")
 		createUser(t, pool, 2, "b")
 		_, err := pool.Exec(ctx, "INSERT INTO matches (first_user_id, second_user_id, is_active) VALUES (2, 1, TRUE)")
 		assertPGCode(t, err, "23514")
 	})
 
-	t.Run("matches: PRIMARY KEY pair", func(t *testing.T) {
+	run("matches: PRIMARY KEY pair", func(t *testing.T) {
 		createUser(t, pool, 1, "a")
 		createUser(t, pool, 2, "b")
 		if _, err := pool.Exec(ctx, "INSERT INTO matches (first_user_id, second_user_id, is_active) VALUES (1, 2, TRUE)"); err != nil {
@@ -91,7 +97,7 @@ func TestConstraints(t *testing.T) {
 		assertPGCode(t, err, "23505")
 	})
 
-	t.Run("matches: NOT NULL is_active", func(t *testing.T) {
+	run("matches: NOT NULL is_active", func(t *testing.T) {
 		createUser(t, pool, 1, "a")
 		createUser(t, pool, 2, "b")
 		_, err := pool.Exec(ctx, "INSERT INTO matches (first_user_id, second_user_id, is_active) VALUES (1, 2, NULL)")

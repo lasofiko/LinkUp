@@ -17,6 +17,19 @@ const (
 
 type requestIDKey struct{}
 
+type currentUserIDKey struct{}
+
+// WithCurrentUserID is the handoff from identity middleware to all handlers.
+func WithCurrentUserID(ctx context.Context, userID int) context.Context {
+	return context.WithValue(ctx, currentUserIDKey{}, userID)
+}
+
+// CurrentUserID returns the actor validated by IdentityMiddleware.
+func CurrentUserID(ctx context.Context) (int, bool) {
+	id, ok := ctx.Value(currentUserIDKey{}).(int)
+	return id, ok && id > 0
+}
+
 func RequestIDFromContext(ctx context.Context) string {
 	id, _ := ctx.Value(requestIDKey{}).(string)
 	return id
@@ -63,6 +76,7 @@ func TimeoutMiddleware(timeout time.Duration) func(http.Handler) http.Handler {
 type captureWriter struct {
 	http.ResponseWriter
 	status int
+	code   string
 }
 
 func (w *captureWriter) WriteHeader(status int) {
@@ -100,6 +114,9 @@ func LoggingMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
 				slog.String("path", r.URL.Path),
 				slog.Int("status", status),
 				slog.Duration("duration", time.Since(start)),
+			}
+			if recorder.code != "" {
+				attrs = append(attrs, slog.String("error_code", recorder.code))
 			}
 
 			if status >= http.StatusInternalServerError {

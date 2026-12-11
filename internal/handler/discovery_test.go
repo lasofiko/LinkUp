@@ -3,6 +3,7 @@ package handler_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -113,6 +114,10 @@ func TestDiscoveryHandler(t *testing.T) {
 			query:          "?limit=100",
 			expectedStatus: http.StatusBadRequest,
 		},
+		{name: "error: empty limit", userID: 1, query: "?limit=", expectedStatus: http.StatusBadRequest},
+		{name: "error: empty offset", userID: 1, query: "?offset=", expectedStatus: http.StatusBadRequest},
+		{name: "error: empty interest", userID: 1, query: "?interest=%20", expectedStatus: http.StatusBadRequest},
+		{name: "error: malformed query", userID: 1, query: "?limit=%ZZ", expectedStatus: http.StatusBadRequest},
 		{
 			name:           "error: limit overflow",
 			userID:         1,
@@ -141,7 +146,8 @@ func TestDiscoveryHandler(t *testing.T) {
 
 			req := httptest.NewRequest(http.MethodGet, "/v1/me/discovery"+tt.query, nil)
 			if tt.userID > 0 {
-				req = req.WithContext(handler.WithCurrentUserID(req.Context(), tt.userID))
+				ctx := handler.WithCurrentUserID(req.Context(), tt.userID)
+				req = req.WithContext(ctx)
 			}
 
 			rec := httptest.NewRecorder()
@@ -158,57 +164,31 @@ func TestDiscoveryHandler(t *testing.T) {
 	}
 }
 
-func TestDiscoveryHandler_WithMiddlewareAndRouter(t *testing.T) {
-	mockProfiles := []domain.Profile{
-		{UserID: 2, City: "msk", Interests: []domain.Interest{"go", "chess"}},
-		{UserID: 3, City: "spb", Interests: []domain.Interest{"music"}},
+func TestDiscoveryUsesIdentityMiddlewareAndSharedErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		header string
+		setHdr bool
+		err    error
+		status int
+	}{
+		{"success", "1", true, nil, http.StatusOK},
+		{"missing profile", "1", true, fmt.Errorf("lookup: %w", domain.ErrProfileNotFound), http.StatusNotFound},
+		{"timeout", "1", true, context.DeadlineExceeded, http.StatusGatewayTimeout},
+		{"missing user header", "", false, nil, http.StatusBadRequest},
+		{"invalid user header", "0", true, nil, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := handler.IdentityMiddleware(handler.DiscoveryHandler(&DiscoveryFixture{err: tc.err}))
+			req := httptest.NewRequest(http.MethodGet, "/v1/me/discovery", nil)
+			if tc.setHdr {
+				req.Header.Set(handler.DemoUserHeader, tc.header)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != tc.status {
+				t.Fatalf("status=%d, want %d, body=%s", w.Code, tc.status, w.Body.String())
+			}
+		})
 	}
-	disc := &DiscoveryFixture{profiles: mockProfiles, err: nil}
-
-	mux := http.NewServeMux()
-	mux.Handle("GET /v1/me/discovery", handler.DiscoveryHandler(disc))
-	srv := handler.IdentityMiddleware(mux)
-
-	t.Run("valid X-Demo-User returns 200 through middleware and mux", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/v1/me/discovery?interest=go", nil)
-		req.Header.Set(handler.DemoUserHeader, "1")
-
-		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected 200 OK, got %d (body: %s)", rec.Code, rec.Body.String())
-		}
-
-		var resp handler.DiscoveryResponse
-		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-			t.Fatalf("failed to parse response: %v", err)
-		}
-		if len(resp.Items) != 1 || resp.Items[0].UserID != 2 {
-			t.Errorf("expected user 2 in items, got %+v", resp.Items)
-		}
-	})
-
-	t.Run("missing X-Demo-User header is rejected with 400", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/v1/me/discovery", nil)
-
-		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 Bad Request, got %d (body: %s)", rec.Code, rec.Body.String())
-		}
-	})
-
-	t.Run("invalid X-Demo-User header is rejected with 400", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/v1/me/discovery", nil)
-		req.Header.Set(handler.DemoUserHeader, "0")
-
-		rec := httptest.NewRecorder()
-		srv.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 Bad Request, got %d (body: %s)", rec.Code, rec.Body.String())
-		}
-	})
 }
