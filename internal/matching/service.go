@@ -33,8 +33,6 @@ func (s *DiscoveryService) Recommend(ctx context.Context, userID int) ([]domain.
 	return result, err
 }
 
-// RecommendWithFallback reports whether local ranking was used. Canceled parent
-// requests always return an error rather than being hidden as a successful fallback.
 func (s *DiscoveryService) RecommendWithFallback(ctx context.Context, userID int) ([]domain.Profile, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err

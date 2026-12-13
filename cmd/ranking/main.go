@@ -53,7 +53,6 @@ func run() error {
 		}
 		return fmt.Errorf("ranking serve: %w", err)
 	case <-ctx.Done():
-		// A separate deadline is needed because signal canceled the parent context.
 		graceful := make(chan struct{})
 		go func() { server.GracefulStop(); close(graceful) }()
 		timer := time.NewTimer(timeout)

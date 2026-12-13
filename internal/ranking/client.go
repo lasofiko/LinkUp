@@ -20,7 +20,6 @@ const RPCTimeout = 300 * time.Millisecond
 var ErrInvalidPermutation = errors.New("ranking returned invalid ID permutation")
 var ErrInvalidFeatures = errors.New("ranking input contains invalid features")
 
-// Client owns one reusable ClientConn. Close it once after HTTP handlers drain.
 type Client struct {
 	conn *grpc.ClientConn
 	stub pb.RankingClient
@@ -73,7 +72,7 @@ func normalizedInterests(values []domain.Interest) ([]string, error) {
 		}
 		if _, ok := seen[n]; ok {
 			continue
-		} // Same interest is one feature, not a second vote.
+		}
 		seen[n] = struct{}{}
 		result = append(result, n)
 	}
@@ -81,7 +80,6 @@ func normalizedInterests(values []domain.Interest) ([]string, error) {
 	return result, nil
 }
 
-// ValidatePermutation enforces *exactly* the input IDs, once each, in any order.
 func ValidatePermutation(input, output []int64) error {
 	if len(input) != len(output) {
 		return fmt.Errorf("%w: size mismatch", ErrInvalidPermutation)
@@ -112,7 +110,6 @@ func (c *Client) Rank(ctx context.Context, target domain.Profile, candidates []d
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// The backend owns eligibility (city, available, self), not the ranking service.
 	eligible := matching.MatchCandidates(target, candidates)
 	if len(eligible) > MaxCandidates {
 		return nil, fmt.Errorf("%w: more than %d candidates", ErrInvalidFeatures, MaxCandidates)

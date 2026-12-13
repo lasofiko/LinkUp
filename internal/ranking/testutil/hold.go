@@ -1,5 +1,3 @@
-// Package testutil provides a real gRPC ranking server test double with an
-// accepted-request barrier and release signal for cross-package shutdown tests.
 package testutil
 
 import (
@@ -11,8 +9,6 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// HeldRanking responds to Ping immediately but holds Rank until Release.
-// Wait for <-Accepted before starting shutdown, then call Unblock to release it.
 type HeldRanking struct {
 	pb.UnimplementedRankingServer
 	Accepted     chan struct{}

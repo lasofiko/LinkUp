@@ -22,7 +22,6 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// Real gRPC over loopback TCP; closing listener also terminates existing connections.
 func startRPC(t *testing.T, address string, service pb.RankingServer) net.Listener {
 	t.Helper()
 	listener, err := net.Listen("tcp", address)

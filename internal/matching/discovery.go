@@ -8,8 +8,6 @@ import (
 	"github.com/lasofiko/LinkUp/internal/domain"
 )
 
-// MatchCandidates filters product-eligible profiles and applies the same deterministic
-// ordering as remote ranking: common interests, Jaccard fraction, user ID.
 func MatchCandidates(target domain.Profile, candidates []domain.Profile) []domain.Profile {
 	result := []domain.Profile{}
 	targetCity := normalize(target.City)

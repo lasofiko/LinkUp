@@ -89,7 +89,6 @@ func TestRealGRPCRankingJaccardAndPing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Same one shared interest: 3 has Jaccard 1/2, 2 has 1/3.
 	if len(got) != 2 || got[0].UserID != 3 || got[1].UserID != 2 {
 		t.Fatalf("order: %+v", got)
 	}
@@ -188,7 +187,6 @@ func TestFallbackAndRecovery(t *testing.T) {
 	if err != nil || !fallback || len(got) != 2 || got[0].UserID != 3 {
 		t.Fatalf("fallback=%v got=%v err=%v", fallback, got, err)
 	}
-	// A canceled parent is never reported as a successful local ranking.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, fallback, err = service.RecommendWithFallback(ctx, 1)
@@ -196,7 +194,7 @@ func TestFallbackAndRecovery(t *testing.T) {
 		t.Fatalf("canceled parent: fallback=%v err=%v", fallback, err)
 	}
 
-	stop() // Stop is called again by defer; grpc.Stop is idempotent.
+	stop()
 	liveAddr, stop2 := serve(t, addr, ranking.Service{})
 	defer stop2()
 	if liveAddr != addr {

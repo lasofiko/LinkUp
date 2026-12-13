@@ -4,7 +4,6 @@ package ranking.v1;
 
 option go_package = "github.com/lasofiko/LinkUp/internal/ranking/pb;rankingpb";
 
-// Only ordering features cross this boundary. Filtering and authorization stay in backend.
 service Ranking {
   rpc Rank(RankRequest) returns (RankResponse);
   rpc Ping(PingRequest) returns (PingResponse);

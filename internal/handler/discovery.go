@@ -132,9 +132,9 @@ func DiscoveryHandler(disc Discovery) http.Handler {
 		}
 
 		resp := DiscoveryResponse{
-			Items:     Items,
-			Limit:     limit,
-			Offset:    offset,
+			Items:    Items,
+			Limit:    limit,
+			Offset:   offset,
 			Fallback: fallback,
 		}
 

@@ -12,7 +12,6 @@ import (
 
 const MaxCandidates = 100
 
-// Service receives only ordering features. Filtering, permissions and writes belong to backend.
 type Service struct{ pb.UnimplementedRankingServer }
 
 func (Service) Ping(ctx context.Context, _ *pb.PingRequest) (*pb.PingResponse, error) {
@@ -40,8 +39,6 @@ func checkedSet(values []string) (map[string]struct{}, error) {
 	return result, nil
 }
 
-// Rank uses shared unique interests descending, Jaccard ratio descending, then ID ascending.
-// Compare exact fractions, avoiding floating-point tie/rounding errors.
 func (Service) Rank(ctx context.Context, req *pb.RankRequest) (*pb.RankResponse, error) {
 	if req == nil || len(req.GetCandidates()) > MaxCandidates {
 		return nil, status.Error(codes.InvalidArgument, "invalid candidate batch size")
@@ -84,7 +81,6 @@ func (Service) Rank(ctx context.Context, req *pb.RankRequest) (*pb.RankResponse,
 		if a.shared != b.shared {
 			return a.shared > b.shared
 		}
-		// If both unions are zero, both ratios are 0 and ID decides.
 		if a.union > 0 && b.union > 0 && a.shared*b.union != b.shared*a.union {
 			return a.shared*b.union > b.shared*a.union
 		}

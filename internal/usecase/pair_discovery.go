@@ -26,7 +26,6 @@ func (s *PairDiscoveryService) Discover(ctx context.Context, userID int) ([]doma
 	return profiles, err
 }
 
-// DiscoverWithFallback carries ranking provenance through pair filtering.
 func (s *PairDiscoveryService) DiscoverWithFallback(ctx context.Context, userID int) ([]domain.Profile, bool, error) {
 	var candidates []domain.Profile
 	var fallback bool
