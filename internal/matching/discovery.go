@@ -65,12 +65,3 @@ func interestSet(list []domain.Interest) map[string]struct{} {
 	}
 	return set
 }
-func countShared(target map[string]struct{}, other []domain.Interest) int {
-	count := 0
-	for interest := range interestSet(other) {
-		if _, ok := target[interest]; ok {
-			count++
-		}
-	}
-	return count
-}

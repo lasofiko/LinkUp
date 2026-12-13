@@ -100,7 +100,11 @@ func TestGRPCServerRejectsInvalidBatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close connection: %v", err)
+		}
+	}()
 	raw := pb.NewRankingClient(conn)
 	bad := []*pb.RankRequest{
 		{TargetInterests: []string{"go"}, Candidates: []*pb.Candidate{{UserId: 2}, {UserId: 2}}},
