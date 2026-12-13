@@ -54,6 +54,7 @@ services:
     image: linkup/ranking:0.1.0
     environment:
       RANKING_ADDR: 0.0.0.0:8082
+      RANKING_SHUTDOWN_TIMEOUT: 5s
     ports:
       - "8082:8082"
     healthcheck:

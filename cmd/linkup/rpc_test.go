@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/rpc"
 	"sync"
 	"testing"
 	"time"
@@ -18,28 +17,24 @@ import (
 	"github.com/lasofiko/LinkUp/internal/handler"
 	"github.com/lasofiko/LinkUp/internal/profilemock"
 	"github.com/lasofiko/LinkUp/internal/ranking"
+	pb "github.com/lasofiko/LinkUp/internal/ranking/pb"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
 )
 
-// Real RPC over a loopback TCP connection, not an in-memory Rank mock.
-func startRPC(t *testing.T, address string, service any) net.Listener {
+// Real gRPC over loopback TCP; closing listener also terminates existing connections.
+func startRPC(t *testing.T, address string, service pb.RankingServer) net.Listener {
 	t.Helper()
-	rpcServer := rpc.NewServer()
-	if err := rpcServer.RegisterName("Ranking", service); err != nil {
-		t.Fatal(err)
-	}
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = listener.Close() })
+	server := grpc.NewServer()
+	pb.RegisterRankingServer(server, service)
+	t.Cleanup(func() { server.Stop(); _ = listener.Close() })
 	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go rpcServer.ServeConn(conn)
-		}
+		_ = server.Serve(listener)
+		server.Stop()
 	}()
 	return listener
 }
@@ -65,10 +60,14 @@ type heldRanking struct {
 	release chan struct{}
 }
 
-func (s *heldRanking) Rank(req ranking.Request, reply *[]domain.Profile) error {
+func (s *heldRanking) Rank(ctx context.Context, req *pb.RankRequest) (*pb.RankResponse, error) {
 	close(s.entered)
-	<-s.release
-	return s.Service.Rank(req, reply)
+	select {
+	case <-s.release:
+		return s.Service.Rank(ctx, req)
+	case <-ctx.Done():
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
 }
 
 func waitChannel(t *testing.T, ch <-chan struct{}, name string) {

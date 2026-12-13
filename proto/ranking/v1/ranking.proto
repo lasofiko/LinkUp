@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package ranking.v1;
+
+option go_package = "github.com/lasofiko/LinkUp/internal/ranking/pb;rankingpb";
+
+// Only ordering features cross this boundary. Filtering and authorization stay in backend.
+service Ranking {
+  rpc Rank(RankRequest) returns (RankResponse);
+  rpc Ping(PingRequest) returns (PingResponse);
+}
+
+message Candidate {
+  int64 user_id = 1;
+  repeated string interests = 2;
+}
+
+message RankRequest {
+  repeated string target_interests = 1;
+  repeated Candidate candidates = 2;
+}
+
+message RankResponse {
+  repeated int64 user_ids = 1;
+}
+
+message PingRequest {}
+message PingResponse { bool ready = 1; }
