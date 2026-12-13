@@ -25,8 +25,7 @@ var ErrStateWithoutPair = errors.New("state has no pair")
 //
 // Блокировка строки снимается при COMMIT/ROLLBACK. Транзакция захватывает
 // ровно одну строку пары, поэтому deadlock исключён по построению.
-// Ошибки запросов классифицируются через mapError (repository.ErrTemporary),
-// ошибка COMMIT — через mapCommitError (repository.ErrCommitUnknown).
+// Ошибки запросов классифицируются через mapError, ошибки COMMIT — через mapCommitError.
 type PairStore struct {
 	db *sql.DB
 }
@@ -170,8 +169,8 @@ func (s *PairStore) MatchStatus(ctx context.Context, pair interaction.Pair) (act
 }
 
 // withPairTx выполняет fn по протоколу пары: создание строки, FOR UPDATE,
-// чтение актуального состояния. Ошибка fn или COMMIT откатывает все
-// изменения, включая создание строки пары.
+// чтение актуального состояния. Ошибка fn откатывает все изменения,
+// включая создание строки пары. При потере ответа COMMIT исход неизвестен.
 func (s *PairStore) withPairTx(ctx context.Context, pair interaction.Pair, fn func(tx *sql.Tx, prev interaction.State) error) error {
 	if err := interaction.ValidatePair(pair); err != nil {
 		return err
@@ -211,9 +210,9 @@ func (s *PairStore) withPairTx(ctx context.Context, pair interaction.Pair, fn fu
 		return err
 	}
 
-	// Шаг 5: commit. Его ошибка — отдельная категория: исход неизвестен.
-	if err := tx.Commit(); err != nil {
-		return mapCommitError(fmt.Errorf("commit pair %v: %w", pair, err))
+	// Шаг 5: COMMIT.
+	if err := commitTransaction(ctx, tx); err != nil {
+		return fmt.Errorf("commit pair %v: %w", pair, err)
 	}
 	return nil
 }
@@ -307,8 +306,15 @@ func syncReaction(ctx context.Context, q querier, from, to int64, had, has bool)
 			return mapError(fmt.Errorf("delete reaction %d->%d: %w", from, to, err))
 		}
 	case !had && has:
-		if _, err := q.ExecContext(ctx,
-			"INSERT INTO reactions (from_user_id, to_user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", from, to); err != nil {
+		first, second := from, to
+		if first > second {
+			first, second = second, first
+		}
+		if _, err := q.ExecContext(ctx, `
+			INSERT INTO reactions (from_user_id, to_user_id, first_user_id, second_user_id)
+			VALUES ($1, $2, $3, $4)
+			ON CONFLICT (from_user_id, to_user_id) DO NOTHING`,
+			from, to, first, second); err != nil {
 			return mapError(fmt.Errorf("insert reaction %d->%d: %w", from, to, err))
 		}
 	}

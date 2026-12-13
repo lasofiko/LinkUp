@@ -19,8 +19,10 @@
   якорная строка канонической пары: PK пары, `CHECK (first < second)`.
   `match_id` — ID сохранённого match, NULL пока пара ни разу не была
   взаимной; `ON DELETE SET NULL`.
-- `reactions(from_user_id, to_user_id)` — направленные лайки:
-  PK направления, `CHECK (from <> to)`.
+- `reactions(from_user_id, to_user_id, first_user_id, second_user_id)` —
+  направленные лайки: PK направления, `CHECK (from <> to)`,
+  `FK (first, second) → interaction_pairs` и `CHECK reactions_actor_in_pair`
+  (actor обязан быть участником пары, см. `012_reactions_pair_membership`).
 - `matches(...)` — базовая таблица sprint-4 (PK пары, `is_active`).
   Суррогатный `id` добавляет миграция `007_alter_matches_add_id`
   (PK id + `UNIQUE (first, second)`): ALTER отдельной миграцией, а не
@@ -48,8 +50,9 @@
 5. `COMMIT`.
 
 Транзакция захватывает ровно одну строку пары, поэтому deadlock исключён
-по построению. Ошибка на любом шаге (включая отказ проверок, например
-`pair_blocked`) откатывает всё, включая создание строки пары.
+по построению. Ошибка до отправки COMMIT (включая отказ проверок, например
+`pair_blocked`) откатывает всё, включая создание строки пары. Если при
+COMMIT потерян ответ сервера, исход остаётся неизвестным.
 
 Результат команды — `interaction.State`: направления лайков, `Blocked`,
 `MatchActive` и `MatchID` сохранённого match. Тот же тип возвращают
@@ -64,12 +67,12 @@
   (serialization), `40P01` (deadlock), `55P03` (lock not available),
   `53300` (too many connections), обрыв соединения до commit. Транзакция
   гарантированно откачена, команду можно повторить.
-  HTTP: `503 temporary_failure`.
+  HTTP `503 transaction_retryable`.
 - `repository.ErrCommitUnknown` — COMMIT не подтверждён: соединение
   оборвалось во время `COMMIT`, исход транзакции неизвестен. Слепой
   повтор запрещён: сначала нужно перечитать состояние пары
   (`GET /v1/me/pairs/{targetID}`).
-  HTTP: `500 commit_outcome_unknown`.
+  HTTP `503 commit_unconfirmed`.
 - Отмена контекста и доменные ошибки (нарушения ограничений) проходят
   без обёртки.
 

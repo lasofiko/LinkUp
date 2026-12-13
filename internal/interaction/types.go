@@ -70,6 +70,8 @@ func ValidatePair(pair Pair) error {
 }
 
 // ValidateUpdate prevents a stale write from undoing a committed block.
+// Отзыв своей реакции на заблокированной паре разрешён (лайки только
+// исчезают), но снять блокировку или добавить новый лайк нельзя.
 func ValidateUpdate(pair Pair, previous, next State) error {
 	if err := ValidatePair(pair); err != nil {
 		return err
@@ -77,8 +79,14 @@ func ValidateUpdate(pair Pair, previous, next State) error {
 	if next.Pair != pair || (previous.Pair != (Pair{}) && previous.Pair != pair) {
 		return ErrStatePair
 	}
-	if previous.Blocked && previous != next {
-		return ErrPairBlocked
+	if previous.Blocked {
+		if !next.Blocked {
+			return ErrPairBlocked
+		}
+		if (!previous.FirstLikesSecond && next.FirstLikesSecond) ||
+			(!previous.SecondLikesFirst && next.SecondLikesFirst) {
+			return ErrPairBlocked
+		}
 	}
 	return nil
 }

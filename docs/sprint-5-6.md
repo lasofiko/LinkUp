@@ -13,11 +13,15 @@
 | `LINKUP_QUEUED_REQUESTS` | `8` |
 | `LINKUP_COMMAND_TIMEOUT` | `800ms` |
 | `LINKUP_RANKING_ADDR` | `127.0.0.1:8082` |
+| `LINKUP_RANKING_FALLBACK` | `false` |
 | `RANKING_ADDR` | `127.0.0.1:8082` |
 
 `GET /livez` и `GET /readyz` обходят лимитер и проверку X-Demo-User.
-Readiness проверяет подключение к PostgreSQL (если выбран postgres) и RPC Ping
-ranking. Перед бизнес-операцией проводится та же проверка. HTTP Profile API
+Фоновый монитор проверяет PostgreSQL и актуальность схемы (если выбран postgres).
+В строгом режиме монитор также проверяет ranking через RPC Ping. При
+`LINKUP_RANKING_FALLBACK=true` выдача использует локальное ранжирование при
+сбое ranking, а readiness зависит от обязательных зависимостей. Readiness и
+допуск бизнес-операций читают один снимок монитора. HTTP Profile API
 остаётся зависимостью команды Like: его старые режимы `ok/missing/error/slow/large`
 сохраняют отдельные HTTP-ошибки.
 
@@ -40,9 +44,10 @@ Ranking — отдельный небольшой TCP RPC-сервис на `net
 
 При неизвестном результате COMMIT ответ не обещает откат. Существующие бизнес-
 ошибки и таймауты сохранены. В логах ошибок есть `request_id`, HTTP status и `error_code`.
-`TestPGTransactionRetryable` получает настоящий SQLSTATE `40001` от PostgreSQL;
-`TestPGCommitUnconfirmed` сохраняет состояние в БД и имитирует потерю подтверждения
-COMMIT, проверяя, что клиент должен перечитать состояние.
+`TestAcceptMVP` проверяет HTTP-ответ и запись лога на SQLSTATE `40001`, который
+PostgreSQL возвращает из отложенного триггера при COMMIT. При `sslmode=disable`
+тестовый прокси также теряет подтверждение успешного COMMIT. Тест проверяет
+`503 commit_unconfirmed`, лог по `X-Request-ID` и сохранённую блокировку при перечитывании.
 
 ## Приёмка
 
@@ -63,6 +68,7 @@ RPC и Profile API запускаются внутри теста на реал�
 - Старая карточка: другой участник блокирует пару, запоздалый лайк получает `pair_blocked` без записи.
 - GET/PUT профиля и конфликт `expected_version`; сохранение изменений после пересоздания backend.
 - Сбой соединения с PostgreSQL и восстановление (тестовый TCP-прокси), сбой ranking и перезапуск RPC-сервиса.
+- При включённом fallback выдача содержит кандидатов, а `/ready` отдаёт `200` при отключённом ranking.
 - Для сбоя БД: `503 not_ready`, readiness `503` и запись лога с тем же request ID.
 - `TestRPCShutdown`: реальный активный RPC, успешное завершение в срок и принудительная отмена по истечении grace period.
 - `TestAdmissionQueueCancellation`: N=1, Q=1, третий запрос `overloaded`, отмена второго, приём следующего.

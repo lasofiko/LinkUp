@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -43,12 +45,31 @@ func waitAdmission(t *testing.T, ch <-chan admissionResult) admissionResult {
 	}
 }
 
-func codeIs(t *testing.T, w *httptest.ResponseRecorder, status int, code string) {
+func codeIs(t *testing.T, w *httptest.ResponseRecorder, status int, code string) ErrorResponse {
 	t.Helper()
 	var result ErrorResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != status || result.Code != code {
 		t.Fatalf("status=%d body=%s; want %d %s", w.Code, w.Body.String(), status, code)
 	}
+	return result
+}
+
+func assertLoggedHTTPError(t *testing.T, logs *bytes.Buffer, response *httptest.ResponseRecorder, status int, code string) ErrorResponse {
+	t.Helper()
+	result := codeIs(t, response, status, code)
+	requestID := response.Header().Get(RequestIDHeader)
+	var entry struct {
+		RequestID string `json:"request_id"`
+		Status    int    `json:"status"`
+		ErrorCode string `json:"error_code"`
+	}
+	if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+		t.Fatalf("invalid request log: %v", err)
+	}
+	if requestID == "" || entry.RequestID != requestID || entry.Status != status || entry.ErrorCode != code {
+		t.Fatalf("request ID %q or HTTP error %d %s missing from log: %s", requestID, status, code, logs)
+	}
+	return result
 }
 
 func TestAdmissionQueueCancellation(t *testing.T) {
@@ -70,15 +91,14 @@ func TestAdmissionQueueCancellation(t *testing.T) {
 		second <- admissionResult{release, err}
 	}()
 	waitCapacity(t, a, 2)
-	third := RequestIDMiddleware(a.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	third := RequestIDMiddleware(LoggingMiddleware(logger)(a.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		t.Error("overloaded request reached business handler")
-	})))
+	}))))
 	w := httptest.NewRecorder()
 	third.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/business", nil))
-	codeIs(t, w, 503, "overloaded")
-	if w.Header().Get(RequestIDHeader) == "" {
-		t.Fatal("request id missing")
-	}
+	assertLoggedHTTPError(t, &logs, w, http.StatusServiceUnavailable, "overloaded")
 	for _, path := range []string{"/livez", "/readyz"} {
 		w := httptest.NewRecorder()
 		a.Health(w, httptest.NewRequest(http.MethodGet, path, nil))
@@ -187,4 +207,36 @@ func TestAdmissionNotReadySkipsBusiness(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/business", nil))
 	codeIs(t, w, 503, "not_ready")
 	waitCapacity(t, a, 0)
+}
+
+func TestAdmissionDrainWaitsForAcquiredRequest(t *testing.T) {
+	a := NewAdmission(2, 1, nil)
+	release, err := a.acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	a.Drain()
+
+	waitReturned := make(chan struct{})
+	go func() {
+		a.Wait()
+		close(waitReturned)
+	}()
+	select {
+	case <-waitReturned:
+		t.Fatal("Wait returned while an admitted request was still active")
+	case <-time.After(30 * time.Millisecond):
+	}
+	release()
+	release = nil
+	select {
+	case <-waitReturned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Wait did not unblock after handler exit")
+	}
 }
