@@ -127,7 +127,11 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRu
 	discovery := matching.NewDiscoveryService(profiles)
 	var checkRanking func(context.Context) error
 	if cfg.RankingAddress != "local" {
-		client := ranking.Client{Address: cfg.RankingAddress}
+		client, err := ranking.NewClient(cfg.RankingAddress)
+		if err != nil {
+			return nil, errors.Join(err, cleanups.close())
+		}
+		cleanups.add(client.Close)
 		if cfg.RankingFallback {
 			discovery = matching.NewFallbackDiscoveryService(profiles, client.Rank)
 		} else {

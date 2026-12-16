@@ -75,8 +75,8 @@ func TestPairDiscoveryReadsSavedChanges(t *testing.T) {
 
 type failingPairCandidates struct{ err error }
 
-func (s failingPairCandidates) RecommendFiltered(context.Context, int, matching.CandidateFilter) ([]domain.Profile, error) {
-	return nil, s.err
+func (s failingPairCandidates) RecommendFiltered(context.Context, int, matching.CandidateFilter) ([]domain.Profile, bool, error) {
+	return nil, false, s.err
 }
 
 func TestPairDiscoverySearchError(t *testing.T) {

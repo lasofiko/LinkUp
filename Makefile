@@ -1,7 +1,7 @@
 COMPOSE := docker compose
 LINKUP_TEST_DATABASE_URL ?= postgres://postgres:postgres@localhost:5432/linkup_test?sslmode=disable
 
-.PHONY: db-up db-down db-reset-test migrate fixtures migrate-check ready stack-up stack-down run test accept-mvp
+.PHONY: db-up db-down db-reset-test migrate fixtures migrate-check ready stack-up stack-down run test accept-mvp proto
 
 db-up: ## Поднять только PostgreSQL (основная БД linkup + тестовая linkup_test)
 	$(COMPOSE) up -d --wait postgres
@@ -41,3 +41,6 @@ test: ## Запустить все тесты (PostgreSQL обязательна
 
 accept-mvp: ## Полная приёмка на реальной тестовой БД, HTTP и RPC
 	LINKUP_TEST_DATABASE_URL='$(LINKUP_TEST_DATABASE_URL)' LINKUP_ACCEPT_MVP=1 go test -race -p 1 ./... -count=1 -v
+
+proto: ## Regenerate version-pinned ranking Protobuf Go bindings (needs protoc + bash)
+	bash scripts/gen-ranking-proto.sh

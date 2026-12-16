@@ -35,9 +35,10 @@ type DiscoveryItem struct {
 }
 
 type DiscoveryResponse struct {
-	Items  []DiscoveryItem `json:"items"`
-	Limit  int             `json:"limit"`
-	Offset int             `json:"offset"`
+	Items    []DiscoveryItem `json:"items"`
+	Limit    int             `json:"limit"`
+	Offset   int             `json:"offset"`
+	Fallback *bool           `json:"fallback,omitempty"`
 }
 
 type PairResponse struct {
