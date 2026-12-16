@@ -20,7 +20,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: linkup
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - linkup-pgdata:/var/lib/postgresql/data
       - ./docker/postgres/init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql:ro
@@ -39,7 +39,7 @@ services:
     environment:
       PROFILE_API_ADDR: 0.0.0.0:8081
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8081/v1/profiles/1"]
       interval: 2s
@@ -56,7 +56,7 @@ services:
       RANKING_ADDR: 0.0.0.0:8082
       RANKING_SHUTDOWN_TIMEOUT: 5s
     ports:
-      - "8082:8082"
+      - "127.0.0.1:8082:8082"
     healthcheck:
       test: ["CMD", "nc", "-z", "localhost", "8082"]
       interval: 2s
@@ -74,8 +74,9 @@ services:
       LINKUP_ADDR: 0.0.0.0:8080
       PROFILE_BASE_URL: http://profile-api:8081
       LINKUP_RANKING_ADDR: ranking:8082
+      LINKUP_RANKING_FALLBACK: "${LINKUP_RANKING_FALLBACK:-false}"
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       - ./migrations:/app/migrations:ro
     depends_on:

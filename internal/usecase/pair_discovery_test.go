@@ -75,8 +75,8 @@ func TestPairDiscoveryReadsSavedChanges(t *testing.T) {
 
 type failingPairCandidates struct{ err error }
 
-func (s failingPairCandidates) Recommend(context.Context, int) ([]domain.Profile, error) {
-	return nil, s.err
+func (s failingPairCandidates) RecommendFiltered(context.Context, int, matching.CandidateFilter) ([]domain.Profile, bool, error) {
+	return nil, false, s.err
 }
 
 func TestPairDiscoverySearchError(t *testing.T) {
@@ -205,5 +205,38 @@ func TestPairCandidatesUnrelatedPairs(t *testing.T) {
 	}
 	if len(got) != 2 || got[0].UserID != 2 || got[1].UserID != 1 {
 		t.Fatalf("unrelated pair affected order or candidates: %#v", got)
+	}
+}
+
+func TestPairDiscoveryFiltersCandidatesBeforeRanking(t *testing.T) {
+	profiles := memory.NewProfiles([]domain.Profile{
+		{UserID: 1, Available: true},
+		{UserID: 2, Available: true},
+		{UserID: 3, Available: true},
+		{UserID: 4, Available: true},
+	})
+	liked, err := interaction.NewPair(1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := interaction.NewPair(1, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := pairStoreFixture{
+		liked:   {Pair: liked, FirstLikesSecond: true},
+		blocked: {Pair: blocked, Blocked: true},
+	}
+	rank := func(_ context.Context, _ domain.Profile, candidates []domain.Profile) ([]domain.Profile, error) {
+		if len(candidates) != 1 || candidates[0].UserID != 4 {
+			t.Fatalf("ranking received %#v; want only user 4", candidates)
+		}
+		return candidates, nil
+	}
+	service := NewPairDiscoveryService(matching.NewRPCDiscoveryService(profiles, rank), store)
+
+	got, err := service.Discover(context.Background(), 1)
+	if err != nil || len(got) != 1 || got[0].UserID != 4 {
+		t.Fatalf("Discover() = %#v, %v; want only user 4", got, err)
 	}
 }

@@ -3,9 +3,6 @@ LINKUP_TEST_DATABASE_URL ?= postgres://postgres:postgres@localhost:5432/linkup_t
 
 .PHONY: db-up db-down db-reset-test migrate fixtures migrate-check ready stack-up stack-down run test accept-mvp proto
 
-proto: ## Regenerate version-pinned ranking Protobuf Go bindings (needs protoc + bash)
-	bash scripts/gen-ranking-proto.sh
-
 db-up: ## Поднять только PostgreSQL (основная БД linkup + тестовая linkup_test)
 	$(COMPOSE) up -d --wait postgres
 
@@ -17,8 +14,11 @@ db-reset-test: ## Полностью пересоздать ТОЛЬКО тес�
 		-c "DROP DATABASE IF EXISTS linkup_test" \
 		-c "CREATE DATABASE linkup_test"
 
-stack-up: ## Поднять весь стенд: postgres, profile-api, ranking, backend
-	$(COMPOSE) up -d --build --wait postgres profile-api ranking backend
+stack-up: ## Поднять стенд с миграциями и демопользователями
+	$(COMPOSE) up -d --build --wait postgres profile-api ranking
+	$(COMPOSE) run --build --rm --no-deps migrate
+	$(COMPOSE) run --build --rm --no-deps fixtures -demo-only
+	$(COMPOSE) up -d --build --wait backend
 
 migrate: ## Применить миграции отдельной командой
 	$(COMPOSE) run --rm --no-deps migrate
@@ -41,3 +41,6 @@ test: ## Запустить все тесты (PostgreSQL обязательна
 
 accept-mvp: ## Полная приёмка на реальной тестовой БД, HTTP и RPC
 	LINKUP_TEST_DATABASE_URL='$(LINKUP_TEST_DATABASE_URL)' LINKUP_ACCEPT_MVP=1 go test -race -p 1 ./... -count=1 -v
+
+proto: ## Regenerate version-pinned ranking Protobuf Go bindings (needs protoc + bash)
+	bash scripts/gen-ranking-proto.sh

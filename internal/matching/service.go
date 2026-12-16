@@ -12,6 +12,8 @@ type ProfileRepository interface {
 	ListProfiles(ctx context.Context) ([]domain.Profile, error)
 }
 
+type CandidateFilter func(context.Context, int, []domain.Profile) ([]domain.Profile, error)
+
 type DiscoveryService struct {
 	repo     ProfileRepository
 	rank     func(context.Context, domain.Profile, []domain.Profile) ([]domain.Profile, error)
@@ -34,6 +36,10 @@ func (s *DiscoveryService) Recommend(ctx context.Context, userID int) ([]domain.
 }
 
 func (s *DiscoveryService) RecommendWithFallback(ctx context.Context, userID int) ([]domain.Profile, bool, error) {
+	return s.RecommendFiltered(ctx, userID, nil)
+}
+
+func (s *DiscoveryService) RecommendFiltered(ctx context.Context, userID int, filter CandidateFilter) ([]domain.Profile, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
@@ -45,10 +51,16 @@ func (s *DiscoveryService) RecommendWithFallback(ctx context.Context, userID int
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to fetch profiles: %w", err)
 	}
+	if filter != nil {
+		candidates, err = filter(ctx, userID, candidates)
+		if err != nil {
+			return nil, false, err
+		}
+	}
 	if s.rank != nil {
 		result, err := s.rank(ctx, target, candidates)
-		if ctx.Err() != nil {
-			return nil, false, ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
 		}
 		if err == nil {
 			return result, false, nil
