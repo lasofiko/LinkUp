@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -22,7 +23,7 @@ func TestUserRepositoryCreate(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	savedUser, err := repo.GetByID(1)
+	savedUser, err := repo.GetByID(context.Background(), 1)
 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -39,7 +40,7 @@ func TestUserRepositoryCreate(t *testing.T) {
 func TestUserRepositoryGetByIDNotFound(t *testing.T) {
 	repo := NewUserRepository()
 
-	_, err := repo.GetByID(999)
+	_, err := repo.GetByID(context.Background(), 999)
 
 	if !errors.Is(err, ErrUserNotFound) {
 		t.Errorf(

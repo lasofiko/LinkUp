@@ -17,6 +17,13 @@ type ProfileSource interface {
 	GetProfile(context.Context, int) (domain.Profile, error)
 }
 
+// Pinger — опциональное расширение источника профилей: позволяет
+// эндпоинту /healthz проверять доступность БД, а не только сам факт
+// запуска HTTP-сервера.
+type Pinger interface {
+	Ping(context.Context) error
+}
+
 type Server struct {
 	mu     sync.RWMutex
 	mode   string
@@ -32,6 +39,7 @@ func NewHandlerWithSource(source ProfileSource) http.Handler {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/profiles/{userID}", server.getProfile)
+	mux.HandleFunc("GET /healthz", server.healthz)
 	mux.HandleFunc("PUT /__admin/mode/{mode}", server.setMode)
 	return mux
 }
@@ -53,6 +61,20 @@ func (demoProfileSource) GetProfile(ctx context.Context, userID int) (domain.Pro
 	return domain.Profile{
 		UserID: p.UserID, City: p.City, Interests: interests, Available: p.Available,
 	}, nil
+}
+
+// healthz отвечает 200, пока источник профилей доступен. Источник без
+// поддержки Ping (демо-режим) считается здоровым по умолчанию.
+func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
+	if p, ok := s.source.(Pinger); ok {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := p.Ping(ctx); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "profile storage unavailable")
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (s *Server) getMode() string {

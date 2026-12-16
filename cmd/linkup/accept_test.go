@@ -56,6 +56,46 @@ func (l *acceptLog) hasError(id string, status int, code string) bool {
 	return false
 }
 
+// countErrors возвращает число записей с данным status/code и request_id
+// последней из них — нужно, чтобы отличить новую запись от уже
+// существовавших в общем логе приёмки.
+func (l *acceptLog) countErrors(status int, code string) (int, string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var count int
+	var lastID string
+	for _, line := range strings.Split(l.buf.String(), "\n") {
+		var record struct {
+			RequestID string `json:"request_id"`
+			Status    int    `json:"status"`
+			ErrorCode string `json:"error_code"`
+		}
+		if json.Unmarshal([]byte(line), &record) == nil && record.Status == status && record.ErrorCode == code {
+			count++
+			lastID = record.RequestID
+		}
+	}
+	return count, lastID
+}
+
+// waitNewError ждёт появления записи status/code, которой ещё не было
+// на момент before, и возвращает её request_id. Handler может завершиться
+// позже клиента, поэтому лог опрашивается.
+func (l *acceptLog) waitNewError(t *testing.T, status int, code string, before int) string {
+	t.Helper()
+	until := time.Now().Add(5 * time.Second)
+	for {
+		count, id := l.countErrors(status, code)
+		if count > before {
+			return id
+		}
+		if time.Now().After(until) {
+			t.Fatalf("log has no new %d/%s record after %d existing ones", status, code, before)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 type api struct {
 	t      *testing.T
 	base   string
@@ -267,6 +307,60 @@ func assertUnconfirmedCommit(t *testing.T, a api, proxy *dbProxy, logs *acceptLo
 	}
 }
 
+// Потеря подтверждения COMMIT одновременно с отменой запроса: COMMIT уже
+// выполнен на сервере (прокси сбросил ответ), а клиент в этот момент
+// отменяет запрос. Сервер обязан классифицировать исход как
+// commit_unconfirmed (не retryable и не aborted), записать это в лог с
+// request ID, а перечитывание состояния должно найти зафиксированную
+// блокировку. Команда — Block: у неё нет чтения профиля в отдельной
+// транзакции до COMMIT, иначе прокси потребил бы сброс на нём.
+func assertUnconfirmedCommitCancel(t *testing.T, a api, proxy *dbProxy, logs *acceptLog) {
+	t.Helper()
+	if !proxy.inspectResponses {
+		t.Skip("COMMIT acknowledgement injection requires sslmode=disable")
+	}
+	dropped := make(chan struct{})
+	var once sync.Once
+	proxy.mu.Lock()
+	proxy.onCommitDropped = func() { once.Do(func() { close(dropped) }) }
+	proxy.mu.Unlock()
+	defer func() {
+		proxy.mu.Lock()
+		proxy.onCommitDropped = nil
+		proxy.mu.Unlock()
+	}()
+
+	before, _ := logs.countErrors(503, "commit_unconfirmed")
+	proxy.dropCommitReply.Store(true)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, a.base+"/v1/me/blocks/4", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(handler.DemoUserHeader, "3")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		resp, err := a.client.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+
+	<-dropped // PostgreSQL зафиксировал COMMIT, ответ клиенту потерян
+	cancel()  // одновременная отмена запроса вызывающей стороной
+	<-done    // исход клиентской стороны недетерминирован: соединение разорвано
+
+	id := logs.waitNewError(t, 503, "commit_unconfirmed", before)
+	if !logs.hasError(id, 503, "commit_unconfirmed") {
+		t.Fatalf("cancelled unconfirmed COMMIT missing from request log: request_id=%s", id)
+	}
+	if got := a.pair(http.MethodGet, "pairs", 3, 4); !got.Blocked {
+		t.Fatalf("reread did not find the committed block: %+v", got)
+	}
+}
+
 func TestAcceptMVP(t *testing.T) {
 	if os.Getenv("LINKUP_ACCEPT_MVP") != "1" {
 		t.Skip("run make accept-mvp for the mandatory PostgreSQL acceptance")
@@ -331,6 +425,10 @@ func TestAcceptMVP(t *testing.T) {
 		a := api{t: t, base: a.base, client: a.client}
 		assertUnconfirmedCommit(t, a, proxy, logs)
 	})
+	t.Run("unconfirmed_commit_cancel", func(t *testing.T) {
+		a := api{t: t, base: a.base, client: a.client}
+		assertUnconfirmedCommitCancel(t, a, proxy, logs)
+	})
 	a.visible(1, 2, true)
 	first := a.pair(http.MethodPut, "likes", 1, 2)
 	if !first.Liked || first.Mutual || first.MatchID != nil {
@@ -391,6 +489,13 @@ func TestAcceptMVP(t *testing.T) {
 	a.failure(http.MethodPut, "/v1/profiles/4", 4, edit, 409, "version_conflict")
 	// Actual DB connection failure and recovery, with correlation via request ID.
 	proxy.setOnline(false)
+	// SQL-отказ до обновления снимка readiness: снимок ещё говорит ready,
+	// команда доезжает до БД и честно возвращает свой SQL-код
+	// (transaction_retryable), а не not_ready из admission.
+	sqlIncidentID := a.failure(http.MethodPut, "/v1/me/likes/5", 3, "", 503, "transaction_retryable")
+	if !logs.hasError(sqlIncidentID, 503, "transaction_retryable") {
+		t.Fatalf("pre-snapshot SQL failure missing from request log: request_id=%s", sqlIncidentID)
+	}
 	waitNotReady(t, a)
 	readinessID := a.failure(http.MethodGet, "/readyz", 0, "", 503, "not_ready")
 	incidentID := a.failure(http.MethodPut, "/v1/me/likes/5", 1, "", 503, "not_ready")
