@@ -22,6 +22,10 @@ type dbProxy struct {
 	// PostgreSQL frames can be inspected only when TLS is disabled.
 	inspectResponses bool
 	dropCommitReply  atomic.Bool
+	// onCommitDropped, если задан, вызывается в момент, когда прокси
+	// сбросил ответ COMMIT: PostgreSQL уже зафиксировал транзакцию,
+	// а клиент ответ не получил.
+	onCommitDropped func()
 }
 
 func newDBProxy(t *testing.T, upstream string, inspectResponses bool) *dbProxy {
@@ -51,6 +55,15 @@ func newDBProxy(t *testing.T, upstream string, inspectResponses bool) *dbProxy {
 		}
 	}()
 	return p
+}
+
+func (p *dbProxy) signalCommitDropped() {
+	p.mu.Lock()
+	fn := p.onCommitDropped
+	p.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 func (p *dbProxy) setOnline(online bool) {
@@ -110,6 +123,7 @@ func (p *dbProxy) forwardResponses(client, server net.Conn) {
 		if complete, ok := message.(*pgproto3.CommandComplete); ok &&
 			string(complete.CommandTag) == "COMMIT" && p.dropCommitReply.Swap(false) {
 			// PostgreSQL committed, but the client will not receive the reply.
+			p.signalCommitDropped()
 			return
 		}
 		data, err := message.Encode(nil)
