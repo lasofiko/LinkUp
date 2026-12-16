@@ -11,7 +11,7 @@ import (
 
 // PairCandidateSource preserves the existing search and ranking rules.
 type PairCandidateSource interface {
-	Recommend(ctx context.Context, userID int) ([]domain.Profile, error)
+	RecommendFiltered(ctx context.Context, userID int, filter matching.CandidateFilter) ([]domain.Profile, error)
 }
 
 type PairDiscoveryService struct {
@@ -25,16 +25,34 @@ func NewPairDiscoveryService(candidates PairCandidateSource, pairs interaction.R
 }
 
 func (s *PairDiscoveryService) Discover(ctx context.Context, userID int) ([]domain.Profile, error) {
-	candidates, err := s.candidates.Recommend(ctx, userID)
+	candidates, err := s.candidates.RecommendFiltered(ctx, userID, func(ctx context.Context, userID int, candidates []domain.Profile) ([]domain.Profile, error) {
+		return FilterPairCandidates(ctx, userID, candidates, s.pairs)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("get pair discovery candidates: %w", err)
 	}
-	return FilterPairCandidates(ctx, userID, candidates, s.pairs)
+	return candidates, nil
 }
 
-// FilterPairCandidates applies Sprint 2 restrictions to the ordered results of
-// matching.MatchCandidates. pairs must be the same store used by React.
+// FilterPairCandidates applies pair restrictions before ranking.
+// pairs must be the same store used by React.
 func FilterPairCandidates(ctx context.Context, userID int, candidates []domain.Profile, pairs interaction.Reader) ([]domain.Profile, error) {
+	if exclusions, ok := pairs.(interface {
+		DiscoveryExclusions(context.Context, int) (map[int]struct{}, error)
+	}); ok {
+		excluded, err := exclusions.DiscoveryExclusions(ctx, userID)
+		if err != nil {
+			return nil, fmt.Errorf("load discovery exclusions: %w", err)
+		}
+		result := make([]domain.Profile, 0, len(candidates))
+		for _, candidate := range candidates {
+			if _, skip := excluded[candidate.UserID]; !skip {
+				result = append(result, candidate)
+			}
+		}
+		return matching.FilterRestrictedCandidates(userID, result, nil, nil), nil
+	}
+
 	result := make([]domain.Profile, 0, len(candidates))
 	for _, candidate := range candidates {
 		if candidate.UserID == userID || !candidate.Available {

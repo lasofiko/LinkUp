@@ -14,8 +14,11 @@ db-reset-test: ## Полностью пересоздать ТОЛЬКО тес�
 		-c "DROP DATABASE IF EXISTS linkup_test" \
 		-c "CREATE DATABASE linkup_test"
 
-stack-up: ## Поднять весь стенд: postgres, profile-api, ranking, backend
-	$(COMPOSE) up -d --build --wait postgres profile-api ranking backend
+stack-up: ## Поднять стенд с миграциями и демопользователями
+	$(COMPOSE) up -d --build --wait postgres profile-api ranking
+	$(COMPOSE) run --build --rm --no-deps migrate
+	$(COMPOSE) run --build --rm --no-deps fixtures -demo-only
+	$(COMPOSE) up -d --build --wait backend
 
 migrate: ## Применить миграции отдельной командой
 	$(COMPOSE) run --rm --no-deps migrate

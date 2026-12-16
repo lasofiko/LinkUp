@@ -54,6 +54,33 @@ func (s *PairStore) Load(ctx context.Context, pair interaction.Pair) (interactio
 	return state, found, nil
 }
 
+// DiscoveryExclusions returns blocked partners and recipients of the user's likes.
+func (s *PairStore) DiscoveryExclusions(ctx context.Context, userID int) (map[int]struct{}, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT second_user_id FROM interaction_pairs WHERE first_user_id = $1 AND blocked
+		UNION
+		SELECT first_user_id FROM interaction_pairs WHERE second_user_id = $1 AND blocked
+		UNION
+		SELECT to_user_id FROM reactions WHERE from_user_id = $1`, userID)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	excluded := make(map[int]struct{})
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, mapError(err)
+		}
+		excluded[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapError(err)
+	}
+	return excluded, nil
+}
+
 // loadState читает состояние пары: строку interaction_pairs, направленные
 // реакции и сохранённый match. found=false, если строки пары ещё нет.
 func loadState(ctx context.Context, q querier, pair interaction.Pair) (interaction.State, bool, error) {
