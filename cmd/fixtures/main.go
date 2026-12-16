@@ -10,6 +10,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/lasofiko/LinkUp/internal/demodata"
 	"github.com/lasofiko/LinkUp/internal/repository/postgres"
 )
 
@@ -22,7 +23,9 @@ func main() {
 
 func run() error {
 	var timeout time.Duration
+	var demoOnly bool
 	flag.DurationVar(&timeout, "timeout", 30*time.Second, "общий бюджет ожидания БД и загрузки фикстур")
+	flag.BoolVar(&demoOnly, "demo-only", false, "загрузить только демопользователей и профили")
 	flag.Parse()
 
 	databaseURL := os.Getenv("DATABASE_URL")
@@ -44,6 +47,16 @@ func run() error {
 	}
 	if err := postgres.CheckSchema(ctx, db); err != nil {
 		return fmt.Errorf("schema check: %w", err)
+	}
+	if err := postgres.SeedUsers(ctx, db, demodata.Users); err != nil {
+		return err
+	}
+	if err := postgres.SeedProfiles(ctx, db, demodata.Profiles); err != nil {
+		return err
+	}
+	if demoOnly {
+		slog.Info("demo users and profiles loaded")
+		return nil
 	}
 	if err := postgres.SeedFixtures(ctx, db); err != nil {
 		return err

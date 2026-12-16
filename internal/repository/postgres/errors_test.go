@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
@@ -34,6 +35,7 @@ func TestMapError(t *testing.T) {
 		{"network error", &net.DNSError{IsTimeout: true}, true, false},
 		{"unexpected EOF", io.ErrUnexpectedEOF, true, false},
 		{"connection done", sql.ErrConnDone, true, false},
+		{"bad driver connection", driver.ErrBadConn, true, false},
 		{"context canceled passes through", context.Canceled, false, true},
 		{"context deadline passes through", context.DeadlineExceeded, false, true},
 		{"unknown error passes through", errors.New("boom"), false, true},
@@ -67,16 +69,39 @@ func TestMapCommitError(t *testing.T) {
 		t.Fatalf("mapCommitError(nil) = %v", got)
 	}
 
-	// Подтверждённый откат: транзакция уже завершена или отменён контекст.
+	// database/sql подтвердил, что транзакция уже завершена.
 	if got := mapCommitError(context.Background(), sql.ErrTxDone); !errors.Is(got, sql.ErrTxDone) ||
 		!repository.IsAborted(got) || repository.IsCommitUnknown(got) {
 		t.Fatalf("ErrTxDone must be confirmed rollback, not commit-unknown: %v", got)
 	}
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if got := mapCommitError(canceledCtx, io.EOF); !repository.IsAborted(got) ||
-		!errors.Is(got, context.Canceled) || repository.IsCommitUnknown(got) {
-		t.Fatalf("canceled context before commit must be confirmed rollback: %v", got)
+	if got := mapCommitError(canceledCtx, io.EOF); !repository.IsCommitUnknown(got) ||
+		!errors.Is(got, io.EOF) || repository.IsAborted(got) {
+		t.Fatalf("a canceled context cannot confirm rollback after COMMIT loses its response: %v", got)
+	}
+	for _, err := range []error{
+		context.Canceled,
+		fmt.Errorf("driver timed out awaiting COMMIT: %w", context.DeadlineExceeded),
+	} {
+		if got := mapCommitError(canceledCtx, err); !repository.IsCommitUnknown(got) || repository.IsAborted(got) {
+			t.Fatalf("cancellation while awaiting COMMIT must stay unknown: %v", got)
+		}
+	}
+	for _, err := range []error{context.DeadlineExceeded, beforeSendError{context.Canceled}} {
+		if got := mapCommitError(canceledCtx, err); !repository.IsAborted(got) || repository.IsCommitUnknown(got) {
+			t.Fatalf("known cancellation before sending COMMIT must be an abort: %v", got)
+		}
+	}
+	for _, err := range []error{driver.ErrBadConn, beforeSendError{io.EOF}} {
+		if got := mapCommitError(context.Background(), err); !repository.IsTemporary(got) || repository.IsCommitUnknown(got) {
+			t.Fatalf("connection failure before sending COMMIT must be retryable: %v", got)
+		}
+	}
+	for _, code := range []string{"40001", "40P01"} {
+		if got := mapCommitError(context.Background(), &pgconn.PgError{Code: code}); !repository.IsTemporary(got) || repository.IsCommitUnknown(got) {
+			t.Fatalf("COMMIT SQLSTATE %s must be retryable: %v", code, got)
+		}
 	}
 
 	// Активный контекст + ошибка соединения при COMMIT: исход неизвестен.
@@ -88,11 +113,16 @@ func TestMapCommitError(t *testing.T) {
 		if !errors.Is(got, err) {
 			t.Fatalf("mapCommitError must keep the original error in the chain: %v", got)
 		}
-		if repository.IsTemporary(got) {
-			t.Fatalf("commit outcome unknown must not be classified as temporary: %v", got)
+		if got := mapError(got); repository.IsTemporary(got) {
+			t.Fatalf("commit outcome unknown must stay non-retryable after wrapping: %v", got)
 		}
 	}
 }
+
+type beforeSendError struct{ error }
+
+func (e beforeSendError) Unwrap() error   { return e.error }
+func (beforeSendError) SafeToRetry() bool { return true }
 
 func TestMapErrorSQLStates(t *testing.T) {
 	t.Parallel()

@@ -3,12 +3,14 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/lasofiko/LinkUp/internal/repository"
@@ -28,8 +30,8 @@ var temporaryPGCodes = map[string]bool{
 // Ошибки ограничений целостности (23502/23503/23505/23514 с конкретным
 // ConstraintName) и отмена контекста возвращаются без обёртки.
 func mapError(err error) error {
-	if err == nil {
-		return nil
+	if err == nil || repository.IsTemporary(err) || repository.IsCommitUnknown(err) || repository.IsAborted(err) {
+		return err
 	}
 
 	var pgErr *pgconn.PgError
@@ -52,27 +54,38 @@ func mapError(err error) error {
 	if errors.As(err, &netErr) {
 		return fmt.Errorf("%w: %w", repository.ErrTemporary, err)
 	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, sql.ErrConnDone) {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn) {
 		return fmt.Errorf("%w: %w", repository.ErrTemporary, err)
 	}
 
 	return err
 }
 
-// mapCommitError отличает подтверждённый откат от неизвестного исхода COMMIT:
-//   - sql.ErrTxDone или отменённый контекст — транзакция завершена/откачена,
-//     изменения не зафиксированы (repository.ErrTransactionAborted);
-//   - прочая ошибка COMMIT (обрыв соединения и т.п.) — COMMIT мог дойти
-//     до PostgreSQL, исход неизвестен (repository.ErrCommitUnknown).
+func commitTransaction(ctx context.Context, tx *sql.Tx) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: %w", repository.ErrTransactionAborted, err)
+	}
+	return mapCommitError(ctx, tx.Commit())
+}
+
+// mapCommitError distinguishes a server-confirmed failure from a lost COMMIT
+// response. Context cancellation alone cannot tell whether PostgreSQL committed.
 func mapCommitError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
 	if errors.Is(err, sql.ErrTxDone) {
+		return fmt.Errorf("%w: %w", repository.ErrTransactionAborted, errors.Join(err, ctx.Err()))
+	}
+	// database/sql returns an unwrapped deadline before invoking the driver.
+	// pgx wraps deadlines and can return context.Canceled after sending COMMIT.
+	notSent := pgconn.SafeToRetry(err)
+	contextEnded := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	if errors.Is(err, pgx.ErrTxCommitRollback) || err == context.DeadlineExceeded || (notSent && contextEnded) {
 		return fmt.Errorf("%w: %w", repository.ErrTransactionAborted, err)
 	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("%w: %w", repository.ErrTransactionAborted, errors.Join(ctxErr, err))
+	if notSent || errors.Is(err, driver.ErrBadConn) || temporaryPGCodes[repository.SQLState(err)] {
+		return fmt.Errorf("%w: %w", repository.ErrTemporary, err)
 	}
 	return fmt.Errorf("%w: %w", repository.ErrCommitUnknown, err)
 }

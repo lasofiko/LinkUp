@@ -4,8 +4,11 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgproto3"
 )
 
 // Only for acceptance: cut and restore the actual TCP connection to the test DB
@@ -16,15 +19,24 @@ type dbProxy struct {
 	mu          sync.Mutex
 	online      bool
 	connections map[net.Conn]bool
+	// PostgreSQL frames can be inspected only when TLS is disabled.
+	inspectResponses bool
+	dropCommitReply  atomic.Bool
 }
 
-func newDBProxy(t *testing.T, upstream string) *dbProxy {
+func newDBProxy(t *testing.T, upstream string, inspectResponses bool) *dbProxy {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &dbProxy{listener: listener, upstream: upstream, online: true, connections: make(map[net.Conn]bool)}
+	p := &dbProxy{
+		listener:         listener,
+		upstream:         upstream,
+		online:           true,
+		connections:      make(map[net.Conn]bool),
+		inspectResponses: inspectResponses,
+	}
 	t.Cleanup(func() {
 		_ = listener.Close()
 		p.setOnline(false)
@@ -79,7 +91,33 @@ func (p *dbProxy) forward(client net.Conn) {
 		_ = server.Close()
 		close(done)
 	}()
-	_, _ = io.Copy(client, server)
+	if p.inspectResponses {
+		p.forwardResponses(client, server)
+	} else {
+		_, _ = io.Copy(client, server)
+	}
 	_ = client.Close()
 	<-done
+}
+
+func (p *dbProxy) forwardResponses(client, server net.Conn) {
+	fromPostgres := pgproto3.NewFrontend(server, io.Discard)
+	for {
+		message, err := fromPostgres.Receive()
+		if err != nil {
+			return
+		}
+		if complete, ok := message.(*pgproto3.CommandComplete); ok &&
+			string(complete.CommandTag) == "COMMIT" && p.dropCommitReply.Swap(false) {
+			// PostgreSQL committed, but the client will not receive the reply.
+			return
+		}
+		data, err := message.Encode(nil)
+		if err != nil {
+			return
+		}
+		if _, err := client.Write(data); err != nil {
+			return
+		}
+	}
 }

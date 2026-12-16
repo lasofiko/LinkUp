@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/lasofiko/LinkUp/internal/config"
-	"github.com/lasofiko/LinkUp/internal/domain"
+	"github.com/lasofiko/LinkUp/internal/demodata"
 	"github.com/lasofiko/LinkUp/internal/interaction"
 	"github.com/lasofiko/LinkUp/internal/usecase"
 )
@@ -133,21 +133,8 @@ func shutdown(server *http.Server, app *appRuntime, serverErrCh <-chan error, ti
 	return shutdownErr
 }
 
-var demoUsers = []domain.User{
-	{ID: 1, Name: "Соня"},
-	{ID: 2, Name: "Арина"},
-	{ID: 3, Name: "Ваня"},
-	{ID: 4, Name: "Оля"},
-	{ID: 5, Name: "Demo"},
-}
-
-var demoProfiles = []domain.Profile{
-	{UserID: 1, City: "Moscow", Interests: []domain.Interest{"Go", "Music"}, Available: true, Version: 1},
-	{UserID: 2, City: "Moscow", Interests: []domain.Interest{"Go"}, Available: true, Version: 1},
-	{UserID: 3, City: "Moscow", Available: false, Version: 1},
-	{UserID: 4, City: "Moscow", Interests: []domain.Interest{"Chess"}, Available: true, Version: 1},
-	{UserID: 5, City: "Moscow", Interests: []domain.Interest{"Chess"}, Available: true, Version: 1},
-}
+var demoUsers = demodata.Users
+var demoProfiles = demodata.Profiles
 
 // pairCommands — полный набор операций хранилища пар, нужный серверу:
 // чтение/запись состояния, атомарный Update и команда блокировки.

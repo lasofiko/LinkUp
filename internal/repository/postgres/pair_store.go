@@ -25,8 +25,7 @@ var ErrStateWithoutPair = errors.New("state has no pair")
 //
 // Блокировка строки снимается при COMMIT/ROLLBACK. Транзакция захватывает
 // ровно одну строку пары, поэтому deadlock исключён по построению.
-// Ошибки запросов классифицируются через mapError (repository.ErrTemporary),
-// ошибка COMMIT — через mapCommitError (repository.ErrCommitUnknown).
+// Ошибки запросов классифицируются через mapError, ошибки COMMIT — через mapCommitError.
 type PairStore struct {
 	db *sql.DB
 }
@@ -53,6 +52,33 @@ func (s *PairStore) Load(ctx context.Context, pair interaction.Pair) (interactio
 		return interaction.State{}, false, mapError(err)
 	}
 	return state, found, nil
+}
+
+// DiscoveryExclusions returns blocked partners and recipients of the user's likes.
+func (s *PairStore) DiscoveryExclusions(ctx context.Context, userID int) (map[int]struct{}, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT second_user_id FROM interaction_pairs WHERE first_user_id = $1 AND blocked
+		UNION
+		SELECT first_user_id FROM interaction_pairs WHERE second_user_id = $1 AND blocked
+		UNION
+		SELECT to_user_id FROM reactions WHERE from_user_id = $1`, userID)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	excluded := make(map[int]struct{})
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, mapError(err)
+		}
+		excluded[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapError(err)
+	}
+	return excluded, nil
 }
 
 // loadState читает состояние пары: строку interaction_pairs, направленные
@@ -170,8 +196,8 @@ func (s *PairStore) MatchStatus(ctx context.Context, pair interaction.Pair) (act
 }
 
 // withPairTx выполняет fn по протоколу пары: создание строки, FOR UPDATE,
-// чтение актуального состояния. Ошибка fn или COMMIT откатывает все
-// изменения, включая создание строки пары.
+// чтение актуального состояния. Ошибка fn откатывает все изменения,
+// включая создание строки пары. При потере ответа COMMIT исход неизвестен.
 func (s *PairStore) withPairTx(ctx context.Context, pair interaction.Pair, fn func(tx *sql.Tx, prev interaction.State) error) error {
 	if err := interaction.ValidatePair(pair); err != nil {
 		return err
@@ -211,9 +237,9 @@ func (s *PairStore) withPairTx(ctx context.Context, pair interaction.Pair, fn fu
 		return err
 	}
 
-	// Шаг 5: commit. Его ошибка — отдельная категория: исход неизвестен.
-	if err := tx.Commit(); err != nil {
-		return mapCommitError(ctx, fmt.Errorf("commit pair %v: %w", pair, err))
+	// Шаг 5: COMMIT.
+	if err := commitTransaction(ctx, tx); err != nil {
+		return fmt.Errorf("commit pair %v: %w", pair, err)
 	}
 	return nil
 }

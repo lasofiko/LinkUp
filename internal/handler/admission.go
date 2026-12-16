@@ -110,17 +110,20 @@ func (a *Admission) acquire(ctx context.Context) (func(), error) {
 	// The last check and admission are serialized with Drain. Once admitted,
 	// the handler is active and can finish by the normal shutdown policy.
 	a.mu.Lock()
-	closed := a.closed
-	err := ctx.Err()
-	a.mu.Unlock()
-	if closed || err != nil {
+	defer a.mu.Unlock()
+	if a.closed {
 		release()
-		if closed {
-			return nil, domain.ErrNotReady
-		}
+		return nil, domain.ErrNotReady
+	}
+	if err := ctx.Err(); err != nil {
+		release()
 		return nil, err
 	}
-	return release, nil
+	a.activeWG.Add(1)
+	return func() {
+		release()
+		a.activeWG.Done()
+	}, nil
 }
 
 func (a *Admission) Middleware(next http.Handler) http.Handler {
@@ -130,8 +133,6 @@ func (a *Admission) Middleware(next http.Handler) http.Handler {
 			writeHandlerError(w, err)
 			return
 		}
-		a.activeWG.Add(1)
-		defer a.activeWG.Done()
 		defer release()
 		next.ServeHTTP(w, r)
 	})

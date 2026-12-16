@@ -47,29 +47,21 @@ func TestRankingFallbackKeepsReadinessAndDiscovery(t *testing.T) {
 	cfg.ProfileBaseURL = profile.URL
 	cfg.RankingAddress = rpcServer.Addr().String()
 	cfg.RankingFallback = true
+	if err := rpcServer.Close(); err != nil {
+		t.Fatal(err)
+	}
 	app, err := newApp(context.Background(), cfg, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = app.close() }()
-	if err := rpcServer.Close(); err != nil {
-		t.Fatal(err)
-	}
-
 	server := httptest.NewServer(app.handler)
 	defer server.Close()
 	a := api{t: t, base: server.URL, client: &http.Client{Timeout: 2 * time.Second}}
 	waitReady(t, a)
-	// Отказ ranking при fallback не закрывает readiness и не ломает выдачу.
+	// Ranking was down before the monitor started, so readiness cannot be stale.
+	a.visible(1, 2, true)
 	a.call(http.MethodGet, "/ready", 0, "", 200, nil)
-	resp, err := a.client.Do(mustRequest(t, http.MethodGet, server.URL+"/v1/me/discovery", "1"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("discovery with ranking fallback: status=%d", resp.StatusCode)
-	}
 }
 
 func mustRequest(t *testing.T, method, url, user string) *http.Request {

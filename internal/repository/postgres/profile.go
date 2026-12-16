@@ -176,8 +176,8 @@ func (r *ProfileRepository) UpdateProfile(
 		}
 	}
 
-	if err := tx.Commit(); err != nil {
-		return domain.Profile{}, mapCommitError(ctx, fmt.Errorf("commit profile %d update: %w", userID, err))
+	if err := commitTransaction(ctx, tx); err != nil {
+		return domain.Profile{}, fmt.Errorf("commit profile %d update: %w", userID, err)
 	}
 	p.Interests = append([]domain.Interest{}, interests...)
 	return p, nil

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -41,14 +42,14 @@ func (l *acceptLog) String() string {
 	return l.buf.String()
 }
 
-func (l *acceptLog) hasIncident(id string) bool {
+func (l *acceptLog) hasError(id string, status int, code string) bool {
 	for _, line := range strings.Split(l.String(), "\n") {
 		var record struct {
 			RequestID string `json:"request_id"`
 			Status    int    `json:"status"`
 			ErrorCode string `json:"error_code"`
 		}
-		if json.Unmarshal([]byte(line), &record) == nil && record.RequestID == id && record.Status == 503 && record.ErrorCode == "not_ready" {
+		if json.Unmarshal([]byte(line), &record) == nil && record.RequestID == id && record.Status == status && record.ErrorCode == code {
 			return true
 		}
 	}
@@ -208,6 +209,64 @@ func waitNotReady(t *testing.T, a api) {
 	}
 }
 
+func assertRetryableCommit(t *testing.T, a api, db *sql.DB, logs *acceptLog) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := db.ExecContext(ctx, `
+		CREATE FUNCTION fail_retryable_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			RAISE EXCEPTION 'retry transaction' USING ERRCODE = '40001';
+		END;
+		$$
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		CREATE CONSTRAINT TRIGGER fail_retryable_commit AFTER INSERT ON reactions
+		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+		WHEN (NEW.from_user_id = 2 AND NEW.to_user_id = 5)
+		EXECUTE FUNCTION fail_retryable_commit()
+	`); err != nil {
+		t.Fatal(err)
+	}
+	id := a.failure(http.MethodPut, "/v1/me/likes/5", 2, "", 503, "transaction_retryable")
+	if !logs.hasError(id, 503, "transaction_retryable") {
+		t.Fatalf("retryable COMMIT missing from request log: request_id=%s", id)
+	}
+	if got := a.pair(http.MethodGet, "pairs", 2, 5); got != (handler.PairResponse{TargetID: 5}) {
+		t.Fatalf("retryable COMMIT changed pair: %+v", got)
+	}
+	if _, err := db.ExecContext(ctx, "DROP TRIGGER fail_retryable_commit ON reactions"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.pair(http.MethodPut, "likes", 2, 5); !got.Liked {
+		t.Fatalf("retry did not record the like: %+v", got)
+	}
+}
+
+func assertUnconfirmedCommit(t *testing.T, a api, proxy *dbProxy, logs *acceptLog) {
+	t.Helper()
+	if !proxy.inspectResponses {
+		t.Skip("COMMIT acknowledgement injection requires sslmode=disable")
+	}
+	proxy.dropCommitReply.Store(true)
+	var response handler.ErrorResponse
+	id := a.call(http.MethodPut, "/v1/me/blocks/4", 2, "", 503, &response)
+	if proxy.dropCommitReply.Load() {
+		t.Fatal("the proxy did not intercept a COMMIT acknowledgement")
+	}
+	if response.Code != "commit_unconfirmed" || response.Message != "commit outcome is unknown; check current state" {
+		t.Fatalf("unconfirmed COMMIT response: %+v", response)
+	}
+	if !logs.hasError(id, 503, "commit_unconfirmed") {
+		t.Fatalf("unconfirmed COMMIT missing from request log: request_id=%s", id)
+	}
+	if got := a.pair(http.MethodGet, "pairs", 2, 4); !got.Blocked {
+		t.Fatalf("reread did not find the committed block: %+v", got)
+	}
+}
+
 func TestAcceptMVP(t *testing.T) {
 	if os.Getenv("LINKUP_ACCEPT_MVP") != "1" {
 		t.Skip("run make accept-mvp for the mandatory PostgreSQL acceptance")
@@ -218,7 +277,7 @@ func TestAcceptMVP(t *testing.T) {
 	if port == "" {
 		port = "5432"
 	}
-	proxy := newDBProxy(t, net.JoinHostPort(dbURL.Hostname(), port))
+	proxy := newDBProxy(t, net.JoinHostPort(dbURL.Hostname(), port), dbURL.Query().Get("sslmode") == "disable")
 	dbURL.Host = proxy.listener.Addr().String()
 	profile := httptest.NewServer(profilemock.NewHandler())
 	defer profile.Close()
@@ -230,11 +289,13 @@ func TestAcceptMVP(t *testing.T) {
 	cfg.Store.MigrationsDir = "../../migrations"
 	cfg.ProfileBaseURL = profile.URL
 	cfg.RankingAddress = rankingAddress
+	cfg.RankingFallback = false
 	// Миграции и демо-данные применяются отдельной командой до старта backend.
 	setupDB, err := postgres.NewDB(context.Background(), cfg.Store.DatabaseURL, postgres.DefaultPoolConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = setupDB.Close() }()
 	if err := postgres.Migrate(context.Background(), setupDB, cfg.Store.MigrationsDir); err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +305,6 @@ func TestAcceptMVP(t *testing.T) {
 	if err := postgres.SeedProfiles(context.Background(), setupDB, demoProfiles); err != nil {
 		t.Fatal(err)
 	}
-	_ = setupDB.Close()
 	logs := &acceptLog{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	start := func() (*appRuntime, *httptest.Server) {
@@ -266,6 +326,11 @@ func TestAcceptMVP(t *testing.T) {
 	app, server := start()
 	a := api{t: t, base: server.URL, client: &http.Client{Timeout: 5 * time.Second}}
 	waitReady(t, a)
+	assertRetryableCommit(t, a, setupDB, logs)
+	t.Run("unconfirmed_commit", func(t *testing.T) {
+		a := api{t: t, base: a.base, client: a.client}
+		assertUnconfirmedCommit(t, a, proxy, logs)
+	})
 	a.visible(1, 2, true)
 	first := a.pair(http.MethodPut, "likes", 1, 2)
 	if !first.Liked || first.Mutual || first.MatchID != nil {
@@ -302,14 +367,16 @@ func TestAcceptMVP(t *testing.T) {
 	}
 	// Stale card: the recipient blocks after the card is obtained.
 	a.visible(4, 5, true)
-	staleBlock := a.pair(http.MethodPut, "blocks", 5, 4)
-	if !staleBlock.Blocked || staleBlock.Liked || staleBlock.LikedBy {
-		t.Fatalf("stale block: %+v", staleBlock)
+	if got := a.pair(http.MethodPut, "blocks", 5, 4); got != (handler.PairResponse{TargetID: 4, Blocked: true}) {
+		t.Fatalf("stale block: %+v", got)
+	}
+	wantBlocked := handler.PairResponse{TargetID: 5, Blocked: true}
+	if got := a.pair(http.MethodGet, "pairs", 4, 5); got != wantBlocked {
+		t.Fatalf("pair before stale like: %+v", got)
 	}
 	a.failure(http.MethodPut, "/v1/me/likes/5", 4, "", 403, "pair_blocked")
-	pair := a.pair(http.MethodGet, "pairs", 4, 5)
-	if !pair.Blocked || pair.Liked || pair.LikedBy || pair.MatchID != nil {
-		t.Fatalf("stale effect: %+v", pair)
+	if got := a.pair(http.MethodGet, "pairs", 4, 5); got != wantBlocked {
+		t.Fatalf("stale like changed pair: %+v", got)
 	}
 	a.visible(4, 5, false)
 	a.visible(5, 4, false)
@@ -325,13 +392,16 @@ func TestAcceptMVP(t *testing.T) {
 	// Actual DB connection failure and recovery, with correlation via request ID.
 	proxy.setOnline(false)
 	waitNotReady(t, a)
-	a.failure(http.MethodGet, "/ready", 0, "", 503, "not_ready")
+	readinessID := a.failure(http.MethodGet, "/readyz", 0, "", 503, "not_ready")
 	incidentID := a.failure(http.MethodPut, "/v1/me/likes/5", 1, "", 503, "not_ready")
 	a.call(http.MethodGet, "/livez", 0, "", 200, nil)
-	if !logs.hasIncident(incidentID) {
+	if readinessID == incidentID || !logs.hasError(readinessID, 503, "not_ready") {
+		t.Fatalf("readiness response missing distinct log record: readiness_id=%s request_id=%s", readinessID, incidentID)
+	}
+	if !logs.hasError(incidentID, 503, "not_ready") {
 		t.Fatal("incident missing from request log")
 	}
-	t.Logf("DB incident: HTTP 503 not_ready, readiness 503, request_id=%s", incidentID)
+	t.Logf("DB incident: HTTP 503 not_ready request_id=%s, readiness 503 not_ready request_id=%s", incidentID, readinessID)
 	proxy.setOnline(true)
 	waitReady(t, a)
 	if got := a.pair(http.MethodGet, "pairs", 1, 5); got.Liked || got.LikedBy {
@@ -365,15 +435,10 @@ func TestAcceptMVP(t *testing.T) {
 	// Verify the match is a single historical row, not a duplicate after repeat.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	db, err := postgres.NewDB(ctx, cfg.Store.DatabaseURL, postgres.DefaultPoolConfig())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
 	var count int
 	var active bool
 	var storedMatchID string
-	if err := db.QueryRowContext(ctx, `
+	if err := setupDB.QueryRowContext(ctx, `
 		SELECT count(*), COALESCE(bool_or(is_active), false), COALESCE(min(id)::text, '')
 		FROM matches WHERE first_user_id = 1 AND second_user_id = 2
 	`).Scan(&count, &active, &storedMatchID); err != nil || count != 1 || active || storedMatchID != matchID {

@@ -1,10 +1,12 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +27,7 @@ type httpReactFixture struct {
 	saves      int
 	profiles   map[int]domain.Profile
 	loadErr    error
+	saveErr    error
 	profileErr error
 }
 
@@ -65,6 +68,9 @@ func (f *httpReactFixture) Load(_ context.Context, pair interaction.Pair) (inter
 }
 
 func (f *httpReactFixture) Save(_ context.Context, state interaction.State) error {
+	if f.saveErr != nil {
+		return f.saveErr
+	}
 	f.saves++
 	f.states[state.Pair] = state
 	return nil
@@ -208,10 +214,31 @@ func TestPairHTTPWrappedErrors(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newHTTPReactFixture()
-			f.profileErr = fmt.Errorf("wrapped: %w", tt.cause)
-			status, _, apiErr := pairRequest(t, testPairMux(f), "PUT", "/v1/me/likes/2", "1", "")
-			if status != tt.status || apiErr.Code != tt.code || strings.Contains(apiErr.Message, "secret") || f.saves != 0 {
-				t.Fatalf("status=%d error=%+v saves=%d", status, apiErr, f.saves)
+			if tt.code == "transaction_retryable" || tt.code == "commit_unconfirmed" {
+				f.saveErr = tt.cause
+			} else {
+				f.profileErr = tt.cause
+			}
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logs, nil))
+			h := RequestIDMiddleware(LoggingMiddleware(logger)(testPairMux(f)))
+			req := httptest.NewRequest(http.MethodPut, "/v1/me/likes/2", nil)
+			req.Header.Set(DemoUserHeader, "1")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+
+			apiErr := assertLoggedHTTPError(t, &logs, w, tt.status, tt.code)
+			if w.Header().Get("Content-Type") != "application/json" || strings.Contains(apiErr.Message, "secret") || f.saves != 0 {
+				t.Fatalf("headers=%v error=%+v saves=%d", w.Header(), apiErr, f.saves)
+			}
+			if tt.code == "commit_unconfirmed" {
+				if apiErr.Message != "commit outcome is unknown; check current state" {
+					t.Fatalf("unexpected COMMIT message: %q", apiErr.Message)
+				}
+				log := strings.ToLower(logs.String())
+				if strings.Contains(log, "rollback") || strings.Contains(log, "rolled back") || strings.Contains(log, "retry") {
+					t.Fatalf("unexpected COMMIT log: %s", &logs)
+				}
 			}
 		})
 	}
