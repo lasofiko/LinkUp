@@ -90,6 +90,11 @@ func (r *ProfileRepository) GetProfile(ctx context.Context, userID int) (domain.
 	return p, nil
 }
 
+// Ping проверяет доступность БД; используется эндпоинтом /healthz Profile API.
+func (r *ProfileRepository) Ping(ctx context.Context) error {
+	return r.db.PingContext(ctx)
+}
+
 func (r *ProfileRepository) ListProfiles(ctx context.Context) ([]domain.Profile, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT p.user_id, p.city, p.available, p.version, i.interest

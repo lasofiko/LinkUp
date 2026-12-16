@@ -38,10 +38,17 @@ services:
     image: linkup/profile-api:0.1.0
     environment:
       PROFILE_API_ADDR: 0.0.0.0:8081
+      # Profile API читает профили из общей БД стенда.
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/linkup?sslmode=disable
     ports:
       - "127.0.0.1:8081:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # /healthz проверяет доступность БД и не зависит от загруженности
+    # фикстурами: пользователи 101–106 появляются только после fixtures.
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8081/v1/profiles/1"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/healthz"]
       interval: 2s
       timeout: 2s
       retries: 15
