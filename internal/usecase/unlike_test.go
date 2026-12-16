@@ -112,7 +112,7 @@ func TestUnlikeRepeatAndMissingReaction(t *testing.T) {
 	}
 }
 
-func TestUnlikeBlockedPair(t *testing.T) {
+func TestUnlikeAfterBlockAllowed(t *testing.T) {
 	react, unlikes, blocks, store := unlikeFixture(t)
 	ctx := context.Background()
 
@@ -125,15 +125,28 @@ func TestUnlikeBlockedPair(t *testing.T) {
 		t.Fatalf("block: %v", err)
 	}
 
-	if _, err := unlikes.Unlike(ctx, 1, 2); !errors.Is(err, ErrPairBlocked) {
-		t.Fatalf("expected ErrPairBlocked, got %v", err)
+	// Отзыв после блока разрешён: своя реакция удалена, чужая и блок остаются.
+	revoked, err := unlikes.Unlike(ctx, 1, 2)
+	if err != nil {
+		t.Fatalf("revoke after block: %v", err)
+	}
+	if revoked.HasLike(1, 2) || !revoked.HasLike(2, 1) || !revoked.Blocked || revoked.IsMutual() {
+		t.Fatalf("unexpected revoked state: %+v", revoked)
 	}
 
-	// Состояние заблокированной пары не изменилось.
+	// Повторный отзыв без своей реакции — успешный no-op.
+	if again, err := unlikes.Unlike(ctx, 1, 2); err != nil || again != revoked {
+		t.Fatalf("repeat after block: %+v, %v", again, err)
+	}
+
 	pair, _ := interaction.NewPair(1, 2)
 	stored, found, err := store.Load(ctx, pair)
-	if err != nil || !found || !stored.Blocked || !stored.HasLike(1, 2) || !stored.HasLike(2, 1) {
-		t.Fatalf("blocked state changed: %+v, found=%v, err=%v", stored, found, err)
+	if err != nil || !found || stored != revoked {
+		t.Fatalf("stored: %+v, found=%v, err=%v", stored, found, err)
+	}
+	// Новый лайк на заблокированной паре по-прежнему отклоняется.
+	if _, err := react.React(ctx, 1, 2); !errors.Is(err, ErrPairBlocked) {
+		t.Fatalf("like after block: %v", err)
 	}
 }
 

@@ -101,13 +101,33 @@ func TestRPCShutdown(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer app.close()
+			defer func() { _ = app.close() }()
 			finished := make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				defer close(finished)
 				app.handler.ServeHTTP(w, r)
 			}))
+			originalClose := app.close
+			var closedResources bool
+			app.close = func() error {
+				closedResources = true
+				return originalClose()
+			}
 			defer server.Close()
+			// Дождаться двух фоновых проверок готовности перед активным RPC.
+			until := time.Now().Add(3 * time.Second)
+			for {
+				readyCtx, readyCancel := context.WithTimeout(context.Background(), time.Second)
+				readyErr := app.admission.Readiness(readyCtx)
+				readyCancel()
+				if readyErr == nil {
+					break
+				}
+				if time.Now().After(until) {
+					t.Fatalf("backend did not become ready: %v", readyErr)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
 			req, err := http.NewRequest(http.MethodGet, server.URL+"/v1/me/discovery", nil)
 			if err != nil {
 				t.Fatal(err)
@@ -133,7 +153,7 @@ func TestRPCShutdown(t *testing.T) {
 				budget = 40 * time.Millisecond
 			}
 			stopped := make(chan error, 1)
-			go func() { stopped <- shutdown(server.Config, app.admission, budget) }()
+			go func() { stopped <- shutdown(server.Config, app, nil, budget) }()
 			// Drain is irreversible; readiness must flip before allowing Rank to finish.
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
@@ -160,6 +180,9 @@ func TestRPCShutdown(t *testing.T) {
 			// In the forced case Rank is still held on the remote server: the backend
 			// must have canceled the local RPC call and returned from its handler.
 			waitChannel(t, finished, "backend handler completion")
+			if !closedResources {
+				t.Fatal("shutdown did not close resources")
+			}
 			select {
 			case got := <-response:
 				if forced && got.err == nil {

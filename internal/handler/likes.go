@@ -12,7 +12,6 @@ import (
 	"github.com/lasofiko/LinkUp/internal/domain"
 	"github.com/lasofiko/LinkUp/internal/interaction"
 	"github.com/lasofiko/LinkUp/internal/profileclient"
-	"github.com/lasofiko/LinkUp/internal/repository"
 	"github.com/lasofiko/LinkUp/internal/usecase"
 )
 
@@ -87,10 +86,6 @@ func writeHandlerError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusServiceUnavailable, "not_ready", "backend is not ready")
 	case errors.Is(err, domain.ErrOverloaded):
 		writeError(w, http.StatusServiceUnavailable, "overloaded", "request queue is full")
-	case errors.Is(err, repository.ErrTemporary):
-		writeError(w, http.StatusServiceUnavailable, "temporary_failure", "storage temporarily unavailable")
-	case errors.Is(err, repository.ErrCommitUnknown):
-		writeError(w, http.StatusInternalServerError, "commit_outcome_unknown", "commit outcome is unknown; check current state")
 	case errors.Is(err, domain.ErrCommitUnconfirmed):
 		writeError(w, http.StatusServiceUnavailable, "commit_unconfirmed", "commit outcome is unknown; check current state")
 	case errors.Is(err, domain.ErrTransactionRetryable):

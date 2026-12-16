@@ -12,12 +12,14 @@ import (
 // Admission is shared by all business routes. Both active and queued requests
 // occupy a place in total; health routes never acquire a place.
 type Admission struct {
-	total  chan struct{}
-	active chan struct{}
-	drain  chan struct{}
-	mu     sync.Mutex
-	closed bool
-	ready  func(context.Context) error
+	total    chan struct{}
+	active   chan struct{}
+	drain    chan struct{}
+	mu       sync.Mutex
+	closed   bool
+	ready    func(context.Context) error
+	monitor  *ReadinessMonitor
+	activeWG sync.WaitGroup
 }
 
 func NewAdmission(n, q int, ready func(context.Context) error) *Admission {
@@ -33,6 +35,14 @@ func (a *Admission) Drain() {
 	}
 }
 
+// SetMonitor подключает фоновый монитор готовности: handler readiness
+// и предпроверка бизнес-операций читают его снимок без сетевых вызовов.
+func (a *Admission) SetMonitor(m *ReadinessMonitor) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.monitor = m
+}
+
 func (a *Admission) draining() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -42,6 +52,15 @@ func (a *Admission) draining() bool {
 func (a *Admission) Readiness(ctx context.Context) error {
 	if a.draining() {
 		return domain.ErrNotReady
+	}
+	a.mu.Lock()
+	monitor := a.monitor
+	a.mu.Unlock()
+	if monitor != nil {
+		if !monitor.Ready() {
+			return domain.ErrNotReady
+		}
+		return ctx.Err()
 	}
 	if a.ready != nil {
 		if err := a.ready(ctx); err != nil {
@@ -91,17 +110,20 @@ func (a *Admission) acquire(ctx context.Context) (func(), error) {
 	// The last check and admission are serialized with Drain. Once admitted,
 	// the handler is active and can finish by the normal shutdown policy.
 	a.mu.Lock()
-	closed := a.closed
-	err := ctx.Err()
-	a.mu.Unlock()
-	if closed || err != nil {
+	defer a.mu.Unlock()
+	if a.closed {
 		release()
-		if closed {
-			return nil, domain.ErrNotReady
-		}
+		return nil, domain.ErrNotReady
+	}
+	if err := ctx.Err(); err != nil {
+		release()
 		return nil, err
 	}
-	return release, nil
+	a.activeWG.Add(1)
+	return func() {
+		release()
+		a.activeWG.Done()
+	}, nil
 }
 
 func (a *Admission) Middleware(next http.Handler) http.Handler {
@@ -116,8 +138,15 @@ func (a *Admission) Middleware(next http.Handler) http.Handler {
 	})
 }
 
+// Wait блокируется до завершения всех активных бизнес-handlers.
+// Используется после server.Close() в shutdown, чтобы не закрывать
+// пул БД и RPC-клиенты, пока handler ещё завершается.
+func (a *Admission) Wait() {
+	a.activeWG.Wait()
+}
+
 func (a *Admission) Health(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/readyz" {
+	if r.URL.Path == "/ready" || r.URL.Path == "/readyz" {
 		if err := a.Readiness(r.Context()); err != nil {
 			writeHandlerError(w, err)
 			return

@@ -3,11 +3,14 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/lasofiko/LinkUp/internal/repository"
@@ -24,16 +27,18 @@ var temporaryPGCodes = map[string]bool{
 }
 
 // mapError переводит ошибки выполнения запроса в общие ошибки хранилища.
-// Ошибки домена (ограничения целостности и т.п.) и отмена контекста
-// возвращаются без обёртки.
+// Ошибки ограничений целостности (23502/23503/23505/23514 с конкретным
+// ConstraintName) и отмена контекста возвращаются без обёртки.
 func mapError(err error) error {
-	if err == nil {
-		return nil
+	if err == nil || repository.IsTemporary(err) || repository.IsCommitUnknown(err) || repository.IsAborted(err) {
+		return err
 	}
 
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		if temporaryPGCodes[pgErr.Code] {
+		code := pgErr.Code
+		if temporaryPGCodes[code] || strings.HasPrefix(code, "08") ||
+			code == "57P01" || code == "57P02" || code == "57P03" {
 			return fmt.Errorf("%w: %w", repository.ErrTemporary, err)
 		}
 		return err
@@ -49,24 +54,38 @@ func mapError(err error) error {
 	if errors.As(err, &netErr) {
 		return fmt.Errorf("%w: %w", repository.ErrTemporary, err)
 	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, sql.ErrConnDone) {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn) {
 		return fmt.Errorf("%w: %w", repository.ErrTemporary, err)
 	}
 
 	return err
 }
 
-// mapCommitError классифицирует ошибку COMMIT: соединение могло оборваться
-// после отправки COMMIT, поэтому исход транзакции неизвестен и слепой
-// повтор команды недопустим — repository.ErrCommitUnknown.
-// sql.ErrTxDone означает, что транзакция уже завершена раньше
-// (программная ошибка), и возвращается без обёртки.
-func mapCommitError(err error) error {
+func commitTransaction(ctx context.Context, tx *sql.Tx) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: %w", repository.ErrTransactionAborted, err)
+	}
+	return mapCommitError(ctx, tx.Commit())
+}
+
+// mapCommitError distinguishes a server-confirmed failure from a lost COMMIT
+// response. Context cancellation alone cannot tell whether PostgreSQL committed.
+func mapCommitError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
 	if errors.Is(err, sql.ErrTxDone) {
-		return err
+		return fmt.Errorf("%w: %w", repository.ErrTransactionAborted, errors.Join(err, ctx.Err()))
+	}
+	// database/sql returns an unwrapped deadline before invoking the driver.
+	// pgx wraps deadlines and can return context.Canceled after sending COMMIT.
+	notSent := pgconn.SafeToRetry(err)
+	contextEnded := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	if errors.Is(err, pgx.ErrTxCommitRollback) || err == context.DeadlineExceeded || (notSent && contextEnded) {
+		return fmt.Errorf("%w: %w", repository.ErrTransactionAborted, err)
+	}
+	if notSent || errors.Is(err, driver.ErrBadConn) || temporaryPGCodes[repository.SQLState(err)] {
+		return fmt.Errorf("%w: %w", repository.ErrTemporary, err)
 	}
 	return fmt.Errorf("%w: %w", repository.ErrCommitUnknown, err)
 }
