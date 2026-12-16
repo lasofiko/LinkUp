@@ -41,7 +41,7 @@ func newHTTPReactFixture() *httpReactFixture {
 	}
 }
 
-func (*httpReactFixture) GetByID(id int) (domain.User, error) {
+func (*httpReactFixture) GetByID(_ context.Context, id int) (domain.User, error) {
 	if id != 1 && id != 2 {
 		return domain.User{}, fmt.Errorf("user %d: %w", id, domain.ErrUserNotFound)
 	}

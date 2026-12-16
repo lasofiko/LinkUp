@@ -36,7 +36,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	savedUser, err := userService.GetUser(1)
+	savedUser, err := userService.GetUser(ctx, 1)
 	if err != nil {
 		log.Fatal(err)
 	}
