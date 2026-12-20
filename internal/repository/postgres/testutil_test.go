@@ -16,7 +16,7 @@ import (
 // и очищает таблицы. Если БД недоступна (не поднят docker compose),
 // тест пропускается, а не падает. Тесты не используют t.Parallel():
 // они работают с общей тестовой БД и сбрасывают её перед сценарием.
-func testDB(t *testing.T) *sql.DB {
+func testDB(t testing.TB) *sql.DB {
 	t.Helper()
 
 	url := os.Getenv("LINKUP_TEST_DATABASE_URL")
@@ -42,7 +42,7 @@ func testDB(t *testing.T) *sql.DB {
 
 // resetTables очищает все таблицы, чтобы сценарии и сабтесты не зависели
 // от данных друг друга.
-func resetTables(t *testing.T, db *sql.DB) {
+func resetTables(t testing.TB, db *sql.DB) {
 	t.Helper()
 	if _, err := db.ExecContext(context.Background(),
 		"TRUNCATE reactions, interaction_pairs, matches, profile_interests, profiles, users RESTART IDENTITY CASCADE"); err != nil {
@@ -52,7 +52,7 @@ func resetTables(t *testing.T, db *sql.DB) {
 
 // createUser вставляет пользователя с явным id, чтобы тестовые фикстуры
 // совпадали с id в memory-хранилищах (users — якорь внешних ключей).
-func createUser(t *testing.T, db *sql.DB, id int, name string) {
+func createUser(t testing.TB, db *sql.DB, id int, name string) {
 	t.Helper()
 	if _, err := db.ExecContext(context.Background(),
 		"INSERT INTO users (id, name) VALUES ($1, $2)", int64(id), name); err != nil {
@@ -61,7 +61,7 @@ func createUser(t *testing.T, db *sql.DB, id int, name string) {
 }
 
 // createProfile вставляет профиль пользователя с версией по умолчанию.
-func createProfile(t *testing.T, db *sql.DB, userID int) {
+func createProfile(t testing.TB, db *sql.DB, userID int) {
 	t.Helper()
 	if _, err := db.ExecContext(context.Background(),
 		"INSERT INTO profiles (user_id) VALUES ($1)", int64(userID)); err != nil {
@@ -71,7 +71,7 @@ func createProfile(t *testing.T, db *sql.DB, userID int) {
 
 // isolatedTestDB starts with an empty schema so an upgrade test can install
 // its exact legacy schema without changing the tables used by other tests.
-func isolatedTestDB(t *testing.T) *sql.DB {
+func isolatedTestDB(t testing.TB) *sql.DB {
 	t.Helper()
 	raw := os.Getenv("LINKUP_TEST_DATABASE_URL")
 	if raw == "" {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/lasofiko/LinkUp/internal/domain"
 )
@@ -74,13 +75,13 @@ func TestRecommend_DependencyErrors(t *testing.T) {
 			name:          "failed to fetch profile because the storage isn't availible",
 			repo:          &StubProfileRepository{GetProfileErr: storageDown},
 			wantCause:     storageDown,
-			wantListCalls: 0,
+			wantListCalls: 1,
 		},
 		{
 			name:          "profile wasn't found",
 			repo:          &StubProfileRepository{GetProfileErr: domain.ErrProfileNotFound},
 			wantCause:     domain.ErrProfileNotFound,
-			wantListCalls: 0,
+			wantListCalls: 1,
 		},
 		{
 			name: "wan't able to get list of profiles because the storage isn't availible",
@@ -130,4 +131,109 @@ func TestRecommend_EmptyResultIsNotError(t *testing.T) {
 	if len(got) != 0 {
 		t.Fatalf("empty list was expected, got %v", ids(got))
 	}
+}
+
+type blockingProfileRepository struct {
+	entered chan string
+	release chan struct{}
+}
+
+func (r *blockingProfileRepository) GetProfile(ctx context.Context, userID int) (domain.Profile, error) {
+	r.entered <- "target"
+	select {
+	case <-r.release:
+		return profile(userID, "Москва", true, "go"), nil
+	case <-ctx.Done():
+		return domain.Profile{}, ctx.Err()
+	}
+}
+
+func (r *blockingProfileRepository) ListProfiles(ctx context.Context) ([]domain.Profile, error) {
+	r.entered <- "list"
+	select {
+	case <-r.release:
+		return []domain.Profile{
+			profile(1, "Москва", true, "go"),
+			profile(2, "Москва", true, "go"),
+		}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestRecommendReadsProfilesConcurrently(t *testing.T) {
+	repo := &blockingProfileRepository{entered: make(chan string, 2), release: make(chan struct{})}
+	defer func() {
+		select {
+		case <-repo.release:
+		default:
+			close(repo.release)
+		}
+	}()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := NewDiscoveryService(repo).Recommend(context.Background(), 1)
+		done <- err
+	}()
+	for range 2 {
+		select {
+		case <-repo.entered:
+		case <-time.After(time.Second):
+			t.Fatal("profile reads did not start concurrently")
+		}
+	}
+	close(repo.release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("recommend: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("recommend did not finish")
+	}
+}
+
+type delayedProfileRepository struct {
+	delay time.Duration
+}
+
+func (r delayedProfileRepository) GetProfile(context.Context, int) (domain.Profile, error) {
+	time.Sleep(r.delay)
+	return profile(1, "Москва", true, "go"), nil
+}
+
+func (r delayedProfileRepository) ListProfiles(context.Context) ([]domain.Profile, error) {
+	time.Sleep(r.delay)
+	return []domain.Profile{
+		profile(1, "Москва", true, "go"),
+		profile(2, "Москва", true, "go"),
+	}, nil
+}
+
+func BenchmarkRecommendProfileReads(b *testing.B) {
+	repo := delayedProfileRepository{delay: time.Millisecond}
+	b.Run("sequential", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			target, err := repo.GetProfile(context.Background(), 1)
+			if err != nil {
+				b.Fatal(err)
+			}
+			candidates, err := repo.ListProfiles(context.Background())
+			if err != nil {
+				b.Fatal(err)
+			}
+			_ = MatchCandidates(target, candidates)
+		}
+	})
+	b.Run("concurrent", func(b *testing.B) {
+		b.ReportAllocs()
+		service := NewDiscoveryService(repo)
+		for b.Loop() {
+			if _, err := service.Recommend(context.Background(), 1); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

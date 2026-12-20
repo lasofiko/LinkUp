@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/lasofiko/LinkUp/internal/domain"
+	"golang.org/x/sync/errgroup"
 )
 
 type ProfileRepository interface {
@@ -43,19 +44,34 @@ func (s *DiscoveryService) RecommendFiltered(ctx context.Context, userID int, fi
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	target, err := s.repo.GetProfile(ctx, userID)
-	if err != nil {
-		return nil, false, fmt.Errorf("failed to fetch target profile: %w", err)
-	}
-	candidates, err := s.repo.ListProfiles(ctx)
-	if err != nil {
-		return nil, false, fmt.Errorf("failed to fetch profiles: %w", err)
+	var target domain.Profile
+	var candidates []domain.Profile
+	reads, readCtx := errgroup.WithContext(ctx)
+	reads.Go(func() error {
+		profile, err := s.repo.GetProfile(readCtx, userID)
+		if err != nil {
+			return fmt.Errorf("failed to fetch target profile: %w", err)
+		}
+		target = profile
+		return nil
+	})
+	reads.Go(func() error {
+		profiles, err := s.repo.ListProfiles(readCtx)
+		if err != nil {
+			return fmt.Errorf("failed to fetch profiles: %w", err)
+		}
+		candidates = profiles
+		return nil
+	})
+	if err := reads.Wait(); err != nil {
+		return nil, false, err
 	}
 	if filter != nil {
-		candidates, err = filter(ctx, userID, candidates)
+		filtered, err := filter(ctx, userID, candidates)
 		if err != nil {
 			return nil, false, err
 		}
+		candidates = filtered
 	}
 	if s.rank != nil {
 		result, err := s.rank(ctx, target, candidates)
