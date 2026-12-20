@@ -361,6 +361,59 @@ func assertUnconfirmedCommitCancel(t *testing.T, a api, proxy *dbProxy, logs *ac
 	}
 }
 
+func TestPostgresRuntimeWithAcceptanceFixtures(t *testing.T) {
+	if os.Getenv("LINKUP_ACCEPT_MVP") != "1" && os.Getenv("LINKUP_TEST_DATABASE_URL") == "" {
+		t.Skip("set LINKUP_TEST_DATABASE_URL to run PostgreSQL fixture acceptance")
+	}
+	dbURL := acceptanceDB(t)
+	setupDB, err := postgres.NewDB(context.Background(), dbURL.String(), postgres.DefaultPoolConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = setupDB.Close() }()
+	if err := postgres.Migrate(context.Background(), setupDB, "../../migrations"); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.SeedUsers(context.Background(), setupDB, demoUsers); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.SeedProfiles(context.Background(), setupDB, demoProfiles); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.SeedFixtures(context.Background(), setupDB); err != nil {
+		t.Fatal(err)
+	}
+
+	profile := httptest.NewServer(profilemock.NewHandlerWithSource(postgres.NewProfileRepository(setupDB)))
+	defer profile.Close()
+	rpcServer := startRPC(t, "127.0.0.1:0", ranking.Service{})
+	cfg := testConfig(t)
+	cfg.Store.Backend = "postgres"
+	cfg.Store.DatabaseURL = dbURL.String()
+	cfg.ProfileBaseURL = profile.URL
+	cfg.RankingAddress = rpcServer.Addr().String()
+	cfg.RankingFallback = false
+	app, err := newApp(context.Background(), cfg, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = app.close() }()
+	server := httptest.NewServer(app.handler)
+	defer server.Close()
+	a := api{t: t, base: server.URL, client: &http.Client{Timeout: 5 * time.Second}}
+	waitReady(t, a)
+
+	a.visible(postgres.FixtureSuitableID, postgres.FixtureEmptyPairID, true)
+	fixtureLike := a.pair(http.MethodPut, "likes", postgres.FixtureSuitableID, postgres.FixtureEmptyPairID)
+	if !fixtureLike.Liked || fixtureLike.LikedBy || fixtureLike.Mutual {
+		t.Fatalf("fixture like: %+v", fixtureLike)
+	}
+	demoLike := a.pair(http.MethodPut, "likes", 1, 2)
+	if !demoLike.Liked || demoLike.LikedBy || demoLike.Mutual {
+		t.Fatalf("demo like: %+v", demoLike)
+	}
+}
+
 func TestAcceptMVP(t *testing.T) {
 	if os.Getenv("LINKUP_ACCEPT_MVP") != "1" {
 		t.Skip("run make accept-mvp for the mandatory PostgreSQL acceptance")
