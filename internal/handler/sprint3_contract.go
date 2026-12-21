@@ -15,7 +15,9 @@ type Reactions interface {
 	React(ctx context.Context, fromUserID, toUserID int) (interaction.State, error)
 }
 
-type Pairs = interaction.Reader
+type Pairs interface {
+	Load(pair interaction.Pair) (interaction.State, bool, error)
+}
 
 type Blocks interface {
 	Block(ctx context.Context, actorID, targetID int) (interaction.State, error)
@@ -35,10 +37,9 @@ type DiscoveryItem struct {
 }
 
 type DiscoveryResponse struct {
-	Items    []DiscoveryItem `json:"items"`
-	Limit    int             `json:"limit"`
-	Offset   int             `json:"offset"`
-	Fallback *bool           `json:"fallback,omitempty"`
+	Items  []DiscoveryItem `json:"items"`
+	Limit  int             `json:"limit"`
+	Offset int             `json:"offset"`
 }
 
 type PairResponse struct {

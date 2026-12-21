@@ -8,8 +8,9 @@ import (
 	"github.com/lasofiko/LinkUp/internal/domain"
 )
 
-func MatchCandidates(target domain.Profile, candidates []domain.Profile) []domain.Profile {
+func MatchCandidates(target domain.Profile, candidates []domain.Profile) []domain.Profile { //matches profiles from the same city (w/o considering upper/lower case), at least one matching interest. output is stable sorted by the amount of matched interests (non-ai comment btw)
 	result := []domain.Profile{}
+
 	targetCity := normalize(target.City)
 	targetInterests := interestSet(target.Interests)
 	if targetCity == "" || len(targetInterests) == 0 {
@@ -17,36 +18,32 @@ func MatchCandidates(target domain.Profile, candidates []domain.Profile) []domai
 	}
 
 	type scored struct {
-		profile       domain.Profile
-		shared, union int
+		profile domain.Profile
+		score   int
 	}
-	found := make([]scored, 0, len(candidates))
+	var found []scored
+
 	for _, c := range candidates {
-		if c.UserID == target.UserID || !c.Available || normalize(c.City) != targetCity {
+		if c.UserID == target.UserID {
 			continue
 		}
-		other := interestSet(c.Interests)
-		shared := 0
-		for interest := range other {
-			if _, ok := targetInterests[interest]; ok {
-				shared++
-			}
-		}
-		if shared == 0 {
+		if !c.Available {
 			continue
 		}
-		found = append(found, scored{profile: c, shared: shared, union: len(targetInterests) + len(other) - shared})
+		if normalize(c.City) != targetCity {
+			continue
+		}
+		score := countShared(targetInterests, c.Interests)
+		if score == 0 {
+			continue
+		}
+		found = append(found, scored{profile: c, score: score})
 	}
-	sort.Slice(found, func(i, j int) bool {
-		a, b := found[i], found[j]
-		if a.shared != b.shared {
-			return a.shared > b.shared
-		}
-		if a.shared*b.union != b.shared*a.union {
-			return a.shared*b.union > b.shared*a.union
-		}
-		return a.profile.UserID < b.profile.UserID
+
+	sort.SliceStable(found, func(i, j int) bool {
+		return found[i].score > found[j].score
 	})
+
 	for _, f := range found {
 		p := f.profile
 		p.Interests = slices.Clone(f.profile.Interests)
@@ -55,7 +52,10 @@ func MatchCandidates(target domain.Profile, candidates []domain.Profile) []domai
 	return result
 }
 
-func normalize(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+func normalize(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
 func interestSet(list []domain.Interest) map[string]struct{} {
 	set := make(map[string]struct{}, len(list))
 	for _, s := range list {
@@ -64,4 +64,14 @@ func interestSet(list []domain.Interest) map[string]struct{} {
 		}
 	}
 	return set
+}
+
+func countShared(target map[string]struct{}, other []domain.Interest) int {
+	count := 0
+	for interest := range interestSet(other) {
+		if _, ok := target[interest]; ok {
+			count++
+		}
+	}
+	return count
 }

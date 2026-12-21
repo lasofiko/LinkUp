@@ -11,6 +11,14 @@ import (
 
 var ErrReactionUnavailable = errors.New("reaction is unavailable")
 
+type PairCommander interface {
+	Update(
+		ctx context.Context,
+		pair interaction.Pair,
+		apply func(interaction.State) (interaction.State, bool, error),
+	) (interaction.State, error)
+}
+
 type ReactService struct {
 	users    EligibilityUserReader
 	profiles EligibilityProfileReader
@@ -27,11 +35,11 @@ func (s *ReactService) React(ctx context.Context, fromUserID, toUserID int) (int
 	if err := ctx.Err(); err != nil {
 		return interaction.State{}, err
 	}
-	user, err := s.users.GetByID(ctx, fromUserID)
+	user, err := s.users.GetByID(fromUserID)
 	if err != nil {
 		return interaction.State{}, fmt.Errorf("get reacting user %d: %w", fromUserID, err)
 	}
-	candidate, err := s.users.GetByID(ctx, toUserID)
+	candidate, err := s.users.GetByID(toUserID)
 	if err != nil {
 		return interaction.State{}, fmt.Errorf("get reaction candidate %d: %w", toUserID, err)
 	}
@@ -58,7 +66,7 @@ func (s *ReactService) React(ctx context.Context, fromUserID, toUserID int) (int
 		return interaction.ApplyLike(state, user.ID, candidate.ID)
 	}
 
-	if commander, ok := s.store.(interaction.Commander); ok {
+	if commander, ok := s.store.(PairCommander); ok {
 		next, err := commander.Update(ctx, pair, apply)
 		if err != nil {
 			return interaction.State{}, err
@@ -66,7 +74,7 @@ func (s *ReactService) React(ctx context.Context, fromUserID, toUserID int) (int
 		return next, nil
 	}
 
-	state, found, err := s.store.Load(ctx, pair)
+	state, found, err := s.store.Load(pair)
 	if err != nil {
 		return interaction.State{}, fmt.Errorf("load reaction pair %v: %w", pair, err)
 	}
@@ -81,7 +89,7 @@ func (s *ReactService) React(ctx context.Context, fromUserID, toUserID int) (int
 		if err := ctx.Err(); err != nil {
 			return interaction.State{}, err
 		}
-		if err := s.store.Save(ctx, next); err != nil {
+		if err := s.store.Save(next); err != nil {
 			return interaction.State{}, fmt.Errorf("save reaction pair %v: %w", pair, err)
 		}
 	}

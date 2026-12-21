@@ -15,12 +15,12 @@ type pairStoreFixture map[interaction.Pair]interaction.State
 
 var _ interaction.Store = pairStoreFixture{}
 
-func (s pairStoreFixture) Load(_ context.Context, pair interaction.Pair) (interaction.State, bool, error) {
+func (s pairStoreFixture) Load(pair interaction.Pair) (interaction.State, bool, error) {
 	state, found := s[pair]
 	return state, found, nil
 }
 
-func (s pairStoreFixture) Save(_ context.Context, state interaction.State) error {
+func (s pairStoreFixture) Save(state interaction.State) error {
 	s[state.Pair] = state
 	return nil
 }
@@ -51,7 +51,7 @@ func TestPairDiscoveryReadsSavedChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, command := range [][2]int{{1, 2}, {2, 1}, {1, 2}, {2, 1}} {
-		state, _, err := store.Load(context.Background(), pair)
+		state, _, err := store.Load(pair)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,7 +60,7 @@ func TestPairDiscoveryReadsSavedChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 		if changed {
-			if err := store.Save(context.Background(), next); err != nil {
+			if err := store.Save(next); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -75,8 +75,8 @@ func TestPairDiscoveryReadsSavedChanges(t *testing.T) {
 
 type failingPairCandidates struct{ err error }
 
-func (s failingPairCandidates) RecommendFiltered(context.Context, int, matching.CandidateFilter) ([]domain.Profile, bool, error) {
-	return nil, false, s.err
+func (s failingPairCandidates) Recommend(context.Context, int) ([]domain.Profile, error) {
+	return nil, s.err
 }
 
 func TestPairDiscoverySearchError(t *testing.T) {
@@ -94,7 +94,7 @@ type pairReaderStub struct {
 	err   error
 }
 
-func (r *pairReaderStub) Load(_ context.Context, pair interaction.Pair) (interaction.State, bool, error) {
+func (r *pairReaderStub) Load(pair interaction.Pair) (interaction.State, bool, error) {
 	return r.state, r.found, r.err
 }
 
@@ -116,7 +116,7 @@ func TestPairCandidatesStates(t *testing.T) {
 			reader := &pairReaderStub{state: interaction.State{Pair: pair, FirstLikesSecond: tt.outgoing, SecondLikesFirst: tt.incoming}, found: tt.found}
 			profiles := []domain.Profile{{UserID: 1, Available: true, Interests: []domain.Interest{"Go"}}, {UserID: 2, Available: true, Interests: []domain.Interest{"Go"}}, {UserID: 3}}
 			for _, side := range []struct{ id, want int }{{1, tt.wantA}, {2, tt.wantB}} {
-				got, err := FilterPairCandidates(context.Background(), side.id, profiles, reader)
+				got, err := FilterPairCandidates(side.id, profiles, reader)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -125,7 +125,7 @@ func TestPairCandidatesStates(t *testing.T) {
 				}
 				if len(got) > 0 {
 					got[0].Interests[0] = "Changed"
-					again, err := FilterPairCandidates(context.Background(), side.id, profiles, reader)
+					again, err := FilterPairCandidates(side.id, profiles, reader)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -144,7 +144,7 @@ func TestPairCandidatesReadErrors(t *testing.T) {
 		{err: root},
 		{found: true, state: interaction.State{Pair: interaction.Pair{FirstUserID: 1, SecondUserID: 3}}},
 	} {
-		got, err := FilterPairCandidates(context.Background(), 1, []domain.Profile{{UserID: 2, Available: true}}, reader)
+		got, err := FilterPairCandidates(1, []domain.Profile{{UserID: 2, Available: true}}, reader)
 		if got != nil || err == nil {
 			t.Fatalf("expected error and nil result, got %#v, %v", got, err)
 		}
@@ -170,7 +170,7 @@ func TestPairCandidatesRepeatedTransitions(t *testing.T) {
 		}
 		reader.state, reader.found = next, true
 		for _, id := range []int{1, 2} {
-			got, err := FilterPairCandidates(context.Background(), id, profiles, reader)
+			got, err := FilterPairCandidates(id, profiles, reader)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -187,7 +187,7 @@ func TestPairCandidatesRepeatedTransitions(t *testing.T) {
 
 type isolatedPairReader struct{ state interaction.State }
 
-func (r isolatedPairReader) Load(_ context.Context, pair interaction.Pair) (interaction.State, bool, error) {
+func (r isolatedPairReader) Load(pair interaction.Pair) (interaction.State, bool, error) {
 	if pair == r.state.Pair {
 		return r.state, true, nil
 	}
@@ -199,79 +199,11 @@ func TestPairCandidatesUnrelatedPairs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := FilterPairCandidates(context.Background(), 3, []domain.Profile{{UserID: 2, Available: true}, {UserID: 1, Available: true}}, isolatedPairReader{state: state})
+	got, err := FilterPairCandidates(3, []domain.Profile{{UserID: 2, Available: true}, {UserID: 1, Available: true}}, isolatedPairReader{state: state})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 2 || got[0].UserID != 2 || got[1].UserID != 1 {
 		t.Fatalf("unrelated pair affected order or candidates: %#v", got)
-	}
-}
-
-func TestPairDiscoveryFiltersCandidatesBeforeRanking(t *testing.T) {
-	profiles := memory.NewProfiles([]domain.Profile{
-		{UserID: 1, Available: true},
-		{UserID: 2, Available: true},
-		{UserID: 3, Available: true},
-		{UserID: 4, Available: true},
-	})
-	liked, err := interaction.NewPair(1, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	blocked, err := interaction.NewPair(1, 3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := pairStoreFixture{
-		liked:   {Pair: liked, FirstLikesSecond: true},
-		blocked: {Pair: blocked, Blocked: true},
-	}
-	rank := func(_ context.Context, _ domain.Profile, candidates []domain.Profile) ([]domain.Profile, error) {
-		if len(candidates) != 1 || candidates[0].UserID != 4 {
-			t.Fatalf("ranking received %#v; want only user 4", candidates)
-		}
-		return candidates, nil
-	}
-	service := NewPairDiscoveryService(matching.NewRPCDiscoveryService(profiles, rank), store)
-
-	got, err := service.Discover(context.Background(), 1)
-	if err != nil || len(got) != 1 || got[0].UserID != 4 {
-		t.Fatalf("Discover() = %#v, %v; want only user 4", got, err)
-	}
-}
-
-type batchPairReader struct {
-	excluded       map[int]struct{}
-	exclusionCalls int
-	loadCalls      int
-}
-
-func (r *batchPairReader) Load(context.Context, interaction.Pair) (interaction.State, bool, error) {
-	r.loadCalls++
-	return interaction.State{}, false, nil
-}
-
-func (r *batchPairReader) DiscoveryExclusions(context.Context, int) (map[int]struct{}, error) {
-	r.exclusionCalls++
-	return r.excluded, nil
-}
-
-func TestPairCandidatesUsesBatchExclusions(t *testing.T) {
-	reader := &batchPairReader{excluded: map[int]struct{}{3: {}}}
-	candidates := make([]domain.Profile, 0, 101)
-	for userID := 1; userID <= 101; userID++ {
-		candidates = append(candidates, domain.Profile{UserID: userID, Available: true})
-	}
-
-	got, err := FilterPairCandidates(context.Background(), 1, candidates, reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if reader.exclusionCalls != 1 || reader.loadCalls != 0 {
-		t.Fatalf("batch reads=%d, individual loads=%d; want 1 and 0", reader.exclusionCalls, reader.loadCalls)
-	}
-	if len(got) != 99 {
-		t.Fatalf("got %d candidates, want 99 after self and excluded candidate filtering", len(got))
 	}
 }

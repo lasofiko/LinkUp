@@ -1,7 +1,6 @@
 package memory
 
 import (
-	"context"
 	"errors"
 
 	"github.com/lasofiko/LinkUp/internal/domain"
@@ -32,7 +31,7 @@ func (r *UserRepository) Create(user domain.User) error {
 	return nil
 }
 
-func (r *UserRepository) GetByID(_ context.Context, id int) (domain.User, error) {
+func (r *UserRepository) GetByID(id int) (domain.User, error) {
 	user, exists := r.users[id]
 
 	if !exists {

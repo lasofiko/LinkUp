@@ -13,15 +13,11 @@
 | `LINKUP_QUEUED_REQUESTS` | `8` |
 | `LINKUP_COMMAND_TIMEOUT` | `800ms` |
 | `LINKUP_RANKING_ADDR` | `127.0.0.1:8082` |
-| `LINKUP_RANKING_FALLBACK` | `false` |
 | `RANKING_ADDR` | `127.0.0.1:8082` |
 
 `GET /livez` и `GET /readyz` обходят лимитер и проверку X-Demo-User.
-Фоновый монитор проверяет PostgreSQL и актуальность схемы (если выбран postgres).
-В строгом режиме монитор также проверяет ranking через RPC Ping. При
-`LINKUP_RANKING_FALLBACK=true` выдача использует локальное ранжирование при
-сбое ranking, а readiness зависит от обязательных зависимостей. Readiness и
-допуск бизнес-операций читают один снимок монитора. HTTP Profile API
+Readiness проверяет подключение к PostgreSQL (если выбран postgres) и RPC Ping
+ranking. Перед бизнес-операцией проводится та же проверка. HTTP Profile API
 остаётся зависимостью команды Like: его старые режимы `ok/missing/error/slow/large`
 сохраняют отдельные HTTP-ошибки.
 
@@ -44,10 +40,9 @@ Ranking — отдельный небольшой TCP RPC-сервис на `net
 
 При неизвестном результате COMMIT ответ не обещает откат. Существующие бизнес-
 ошибки и таймауты сохранены. В логах ошибок есть `request_id`, HTTP status и `error_code`.
-`TestAcceptMVP` проверяет HTTP-ответ и запись лога на SQLSTATE `40001`, который
-PostgreSQL возвращает из отложенного триггера при COMMIT. При `sslmode=disable`
-тестовый прокси также теряет подтверждение успешного COMMIT. Тест проверяет
-`503 commit_unconfirmed`, лог по `X-Request-ID` и сохранённую блокировку при перечитывании.
+`TestPGTransactionRetryable` получает настоящий SQLSTATE `40001` от PostgreSQL;
+`TestPGCommitUnconfirmed` сохраняет состояние в БД и имитирует потерю подтверждения
+COMMIT, проверяя, что клиент должен перечитать состояние.
 
 ## Приёмка
 
@@ -68,7 +63,6 @@ RPC и Profile API запускаются внутри теста на реал�
 - Старая карточка: другой участник блокирует пару, запоздалый лайк получает `pair_blocked` без записи.
 - GET/PUT профиля и конфликт `expected_version`; сохранение изменений после пересоздания backend.
 - Сбой соединения с PostgreSQL и восстановление (тестовый TCP-прокси), сбой ranking и перезапуск RPC-сервиса.
-- При включённом fallback выдача содержит кандидатов, а `/ready` отдаёт `200` при отключённом ranking.
 - Для сбоя БД: `503 not_ready`, readiness `503` и запись лога с тем же request ID.
 - `TestRPCShutdown`: реальный активный RPC, успешное завершение в срок и принудительная отмена по истечении grace period.
 - `TestAdmissionQueueCancellation`: N=1, Q=1, третий запрос `overloaded`, отмена второго, приём следующего.
@@ -77,32 +71,3 @@ RPC и Profile API запускаются внутри теста на реал�
 GitHub Actions и GitLab CI выполняют gofmt, build, test, vet и `make accept-mvp`
 (race). В обязательных PostgreSQL-проверках недоступная БД — ошибка, а не skip.
 Обычный `go test ./...` без явного URL по-прежнему удобен для старых unit-тестов.
-
-## Конкурентность и замер discovery
-
-`GetProfile` текущего пользователя и `ListProfiles` независимы, поэтому выполняются
-двумя горутинами через `errgroup.WithContext`. Ошибка одного чтения отменяет другое;
-число дополнительных операций ограничено двумя. Однотипные чтения интересов и пар
-не распараллеливаются по кандидатам: `ListProfiles` использует один `LEFT JOIN`,
-а фильтрация пар — один `DiscoveryExclusions`. `TestRecommendReadsProfilesConcurrently`
-и `TestPairCandidatesUsesBatchExclusions` фиксируют оба решения.
-
-Для сравнения стратегий предусмотрены benchmarks:
-
-```sh
-go test ./internal/matching -run '^$' \
-  -bench BenchmarkRecommendProfileReads -benchmem -count=10
-
-LINKUP_TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/linkup_test?sslmode=disable' \
-  go test ./internal/repository/postgres -run '^$' \
-  -bench BenchmarkDiscoveryRepositoryReads -benchmem -count=10
-```
-
-Первый benchmark моделирует задержку 1 мс у каждого независимого чтения и сравнивает
-последовательное выполнение с конкурентным. PostgreSQL-benchmark создаёт 101 профиль
-с двумя интересами и 98 пар. Подтесты сравнивают последовательный N+1, N+1 с лимитом
-10 параллельных запросов и batch. Для отчёта фиксируются `ns/op`, `B/op`, `allocs/op`
-и число SQL-запросов: у batch один запрос за список профилей с интересами и один за
-исключения пар независимо от числа кандидатов. Замеры выполняются на одном наборе
-данных и с одинаковыми настройками пула; `-race` для корректности запускается отдельно
-от измерения производительности.

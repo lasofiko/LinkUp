@@ -13,7 +13,7 @@ type userReaderStub struct {
 	errs  map[int]error
 }
 
-func (s userReaderStub) GetByID(_ context.Context, id int) (domain.User, error) {
+func (s userReaderStub) GetByID(id int) (domain.User, error) {
 	if err := s.errs[id]; err != nil {
 		return domain.User{}, err
 	}

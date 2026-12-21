@@ -29,17 +29,13 @@ func NewPair(userID, otherUserID int) (Pair, error) {
 	return Pair{FirstUserID: userID, SecondUserID: otherUserID}, nil
 }
 
-// State — общий тип результата пары: направленные лайки, блокировка
-// и сохранённый match (активность и ID). A zero State means that there
-// has been no interaction yet. MatchID is zero while the pair has no
-// stored match.
+// State stores two directed likes under one canonical pair key.
+// A zero State means that there has been no interaction yet.
 type State struct {
 	Pair             Pair
 	FirstLikesSecond bool
 	SecondLikesFirst bool
 	Blocked          bool
-	MatchActive      bool
-	MatchID          int64
 }
 
 func (s State) HasLike(fromUserID, toUserID int) bool {
@@ -58,7 +54,22 @@ func (s State) IsMutual() bool {
 
 // Reader is the only dependency needed by candidate filtering (contract B).
 type Reader interface {
-	Load(ctx context.Context, pair Pair) (State, bool, error)
+	Load(pair Pair) (State, bool, error)
+}
+
+// ContextReader extends the LR2 contract without breaking legacy stores.
+type ContextReader interface {
+	LoadContext(ctx context.Context, pair Pair) (State, bool, error)
+}
+
+func ReadState(ctx context.Context, reader Reader, pair Pair) (State, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return State{}, false, err
+	}
+	if contextual, ok := reader.(ContextReader); ok {
+		return contextual.LoadContext(ctx, pair)
+	}
+	return reader.Load(pair)
 }
 
 // ValidatePair protects storage boundaries without changing the LR2 NewPair contract.
@@ -70,8 +81,6 @@ func ValidatePair(pair Pair) error {
 }
 
 // ValidateUpdate prevents a stale write from undoing a committed block.
-// Отзыв своей реакции на заблокированной паре разрешён (лайки только
-// исчезают), но снять блокировку или добавить новый лайк нельзя.
 func ValidateUpdate(pair Pair, previous, next State) error {
 	if err := ValidatePair(pair); err != nil {
 		return err
@@ -79,14 +88,8 @@ func ValidateUpdate(pair Pair, previous, next State) error {
 	if next.Pair != pair || (previous.Pair != (Pair{}) && previous.Pair != pair) {
 		return ErrStatePair
 	}
-	if previous.Blocked {
-		if !next.Blocked {
-			return ErrPairBlocked
-		}
-		if (!previous.FirstLikesSecond && next.FirstLikesSecond) ||
-			(!previous.SecondLikesFirst && next.SecondLikesFirst) {
-			return ErrPairBlocked
-		}
+	if previous.Blocked && previous != next {
+		return ErrPairBlocked
 	}
 	return nil
 }
@@ -95,18 +98,5 @@ func ValidateUpdate(pair Pair, previous, next State) error {
 // Save receives a fully formed state and must not partially mutate storage on error.
 type Store interface {
 	Reader
-	Save(ctx context.Context, state State) error
-}
-
-// Commander is the transactional command dependency: Update performs an
-// atomic read-modify-write of one pair state. apply is called with the
-// current state inside the pair guard; returning changed=false skips the
-// write. The returned state is the persisted one (including a newly
-// assigned MatchID when the store saves matches).
-type Commander interface {
-	Update(
-		ctx context.Context,
-		pair Pair,
-		apply func(State) (State, bool, error),
-	) (State, error)
+	Save(state State) error
 }

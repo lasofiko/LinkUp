@@ -35,10 +35,10 @@ func (s *BlockService) Block(ctx context.Context, actorID, targetID int) (intera
 	if actorID == targetID {
 		return interaction.State{}, interaction.ErrSameUser
 	}
-	if _, err := s.users.GetByID(ctx, actorID); err != nil {
+	if _, err := s.users.GetByID(actorID); err != nil {
 		return interaction.State{}, fmt.Errorf("get actor: %w", err)
 	}
-	if _, err := s.users.GetByID(ctx, targetID); err != nil {
+	if _, err := s.users.GetByID(targetID); err != nil {
 		return interaction.State{}, fmt.Errorf("get target: %w", err)
 	}
 	pair, err := interaction.NewPair(actorID, targetID)
