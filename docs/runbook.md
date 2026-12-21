@@ -18,6 +18,10 @@ make ready             # GET /live -> 200, GET /ready -> 200
 Внутри Compose backend обращается к сервисам по внутренним адресам:
 `postgres:5432`, `http://profile-api:8081`, `ranking:8082`.
 Порты стенда на хосте доступны через `127.0.0.1`.
+В примере `.env` переменные `DATABASE_URL`, `MIGRATIONS_DIR`, `LINKUP_ADDR`,
+`PROFILE_BASE_URL` и `LINKUP_RANKING_ADDR` предназначены для запуска
+процессов на хосте. Для стенда из `.env` берутся `POSTGRES_PASSWORD`,
+лимиты очереди и активных запросов, настройки fallback, таймаутов и readiness.
 Все процессы запущены через exec-form `ENTRYPOINT`, поэтому `SIGTERM`
 от `docker compose stop` попадает напрямую в приложение.
 
@@ -76,10 +80,23 @@ make accept-mvp
 5. Восстановите БД: `docker compose start postgres`. После двух подряд
    успешных проверок `GET /ready` снова возвращает `200`, данные на месте.
 
-При `LINKUP_RANKING_FALLBACK=true` отказ `ranking` не закрывает readiness:
-выдача переключается на локальный `MatchCandidates`.
+## 5. Отказ и восстановление ranking
 
-## 5. Пересоздание backend без seed
+Установите `LINKUP_RANKING_FALLBACK=true` в `.env` и выполните `make stack-up`
+для первоначального запуска. На уже запущенном стенде примените настройку
+командой `docker compose up -d backend`.
+
+```bash
+docker compose stop ranking
+curl -fsS http://127.0.0.1:8080/ready
+curl -fsS -H 'X-Demo-User: 1' http://127.0.0.1:8080/v1/me/discovery
+docker compose start ranking
+```
+
+При работающей БД оба запроса возвращают HTTP 200, а выдача строится
+локально. После запуска ranking backend снова отправляет запросы по RPC.
+
+## 6. Пересоздание backend без seed
 
 ```bash
 docker compose stop backend
@@ -90,14 +107,15 @@ docker compose up -d backend   # стартует без migrate и без fixtu
 профиль и версия профиля сохраняются; повторный лайк или отзыв работают
 как продолжение существующего состояния (`TestPersistenceWithoutSeed`).
 
-## 6. Остановка и восстановление стенда
+## 7. Остановка и восстановление стенда
 
 - Порядок остановки backend: `Drain` (новые запросы отклоняются, очередь
-  отменяется) → ожидание активных handlers до 10 с → принудительная
+  отменяется) → ожидание активных handlers в пределах `LINKUP_SHUTDOWN_TIMEOUT` → принудительная
   отмена соединений → ожидание выхода handlers → остановка monitor →
   закрытие клиентов и пула БД.
-- Внешний срок остановки контейнера: `stop_grace_period: 15s` — запас
-  5 с поверх 10 с graceful-окна на завершение cleanup.
+- При стандартном `LINKUP_SHUTDOWN_TIMEOUT=10s` внешний срок остановки
+  контейнера `stop_grace_period: 15s` даёт 5 с на cleanup. Если увеличиваете
+  таймаут backend, увеличьте и `stop_grace_period` в Compose.
 - Остановить всё с сохранением данных: `docker compose down`.
 - Полное удаление данных стенда: `docker compose down -v`.
 - Восстановление из резервной копии (пример):
