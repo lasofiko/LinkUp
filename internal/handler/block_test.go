@@ -124,7 +124,7 @@ func (s *httpBlockStore) Block(_ context.Context, pair interaction.Pair) (intera
 	}
 	if !state.Blocked {
 		state.Blocked = true
-		if err := s.f.Save(state); err != nil {
+		if err := s.f.Save(context.Background(), state); err != nil {
 			return interaction.State{}, err
 		}
 	}

@@ -50,7 +50,10 @@ func emptyBody(r *http.Request) bool {
 func pairDTO(userID, targetID int, state interaction.State) PairResponse {
 	var matchID *string
 	if state.IsMutual() {
-		id := strconv.Itoa(state.Pair.FirstUserID) + ":" + strconv.Itoa(state.Pair.SecondUserID)
+		id := strconv.FormatInt(state.MatchID, 10)
+		if state.MatchID == 0 {
+			id = strconv.Itoa(state.Pair.FirstUserID) + ":" + strconv.Itoa(state.Pair.SecondUserID)
+		}
 		matchID = &id
 	}
 	return PairResponse{
@@ -150,7 +153,7 @@ func PairHandler(pairs Pairs) http.Handler {
 			writeHandlerError(w, err)
 			return
 		}
-		state, found, err := interaction.ReadState(r.Context(), pairs, pair)
+		state, found, err := pairs.Load(r.Context(), pair)
 		if err != nil {
 			writeHandlerError(w, err)
 			return

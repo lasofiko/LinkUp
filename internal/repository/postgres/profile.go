@@ -90,37 +90,39 @@ func (r *ProfileRepository) GetProfile(ctx context.Context, userID int) (domain.
 	return p, nil
 }
 
+// Ping проверяет доступность БД; используется эндпоинтом /healthz Profile API.
+func (r *ProfileRepository) Ping(ctx context.Context) error {
+	return r.db.PingContext(ctx)
+}
+
 func (r *ProfileRepository) ListProfiles(ctx context.Context) ([]domain.Profile, error) {
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT p.user_id, p.city, p.available, p.version, i.interest
+		FROM profiles p
+		LEFT JOIN profile_interests i ON i.user_id = p.user_id
+		ORDER BY p.user_id, i.position`)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx, "SELECT user_id, city, available, version FROM profiles ORDER BY user_id")
-	if err != nil {
-		return nil, err
-	}
+	defer func() { _ = rows.Close() }()
+
 	profiles := make([]domain.Profile, 0)
 	for rows.Next() {
-		var p domain.Profile
-		if err := rows.Scan(&p.UserID, &p.City, &p.Available, &p.Version); err != nil {
-			_ = rows.Close()
+		var profile domain.Profile
+		var interest sql.NullString
+		if err := rows.Scan(&profile.UserID, &profile.City, &profile.Available, &profile.Version, &interest); err != nil {
 			return nil, err
 		}
-		profiles = append(profiles, p)
+		if len(profiles) == 0 || profiles[len(profiles)-1].UserID != profile.UserID {
+			profile.Interests = make([]domain.Interest, 0)
+			profiles = append(profiles, profile)
+		}
+		if interest.Valid {
+			last := &profiles[len(profiles)-1]
+			last.Interests = append(last.Interests, domain.Interest(interest.String))
+		}
 	}
 	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return nil, err
-	}
-	_ = rows.Close()
-	for i := range profiles {
-		profiles[i].Interests, err = readInterests(ctx, tx, profiles[i].UserID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return profiles, nil
@@ -133,7 +135,7 @@ func (r *ProfileRepository) UpdateProfile(
 	city string,
 	interests []domain.Interest,
 ) (result domain.Profile, err error) {
-	defer func() { err = transactionError(err, false) }()
+	defer func() { err = mapError(err) }()
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return domain.Profile{}, fmt.Errorf("start profile update: %w", err)
@@ -176,8 +178,8 @@ func (r *ProfileRepository) UpdateProfile(
 		}
 	}
 
-	if err := tx.Commit(); err != nil {
-		return domain.Profile{}, fmt.Errorf("commit profile %d update: %w", userID, transactionError(err, true))
+	if err := commitTransaction(ctx, tx); err != nil {
+		return domain.Profile{}, fmt.Errorf("commit profile %d update: %w", userID, err)
 	}
 	p.Interests = append([]domain.Interest{}, interests...)
 	return p, nil

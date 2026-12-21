@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -71,7 +72,17 @@ func DiscoveryHandler(disc Discovery) http.Handler {
 			offset = parsedOffset
 		}
 
-		profiles, err := disc.Discover(r.Context(), userID)
+		var profiles []domain.Profile
+		var fallback *bool
+		if detailed, ok := disc.(interface {
+			DiscoverWithFallback(context.Context, int) ([]domain.Profile, bool, error)
+		}); ok {
+			var used bool
+			profiles, used, err = detailed.DiscoverWithFallback(r.Context(), userID)
+			fallback = &used
+		} else {
+			profiles, err = disc.Discover(r.Context(), userID)
+		}
 		if err != nil {
 			writeHandlerError(w, err)
 			return
@@ -121,9 +132,10 @@ func DiscoveryHandler(disc Discovery) http.Handler {
 		}
 
 		resp := DiscoveryResponse{
-			Items:  items,
-			Limit:  limit,
-			Offset: offset,
+			Items:    items,
+			Limit:    limit,
+			Offset:   offset,
+			Fallback: fallback,
 		}
 
 		writeJSON(w, http.StatusOK, resp)

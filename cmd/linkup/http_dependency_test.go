@@ -24,10 +24,11 @@ func TestRuntimeHTTPDependencyModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer app.close()
+	defer func() { _ = app.close() }()
 	server := httptest.NewServer(app.handler)
 	defer server.Close()
 	a := api{t: t, base: server.URL, client: &http.Client{Timeout: 5 * time.Second}}
+	waitReady(t, a)
 	for _, tc := range []struct {
 		mode   string
 		status int

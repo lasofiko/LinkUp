@@ -13,7 +13,7 @@ func TestBlockUpdateErrorDoesNotCommit(t *testing.T) {
 	store := NewPairStore()
 	pair, _ := interaction.NewPair(1, 2)
 	mutual := interaction.State{Pair: pair, FirstLikesSecond: true, SecondLikesFirst: true}
-	if err := store.Save(mutual); err != nil {
+	if err := store.Save(context.Background(), mutual); err != nil {
 		t.Fatal(err)
 	}
 	failure := errors.New("failure before commit")
@@ -24,7 +24,7 @@ func TestBlockUpdateErrorDoesNotCommit(t *testing.T) {
 	if !errors.Is(err, failure) {
 		t.Fatalf("got %v", err)
 	}
-	got, _, err := store.Load(pair)
+	got, _, err := store.Load(context.Background(), pair)
 	if err != nil || got != mutual || !got.IsMutual() {
 		t.Fatalf("partial change: %+v, %v", got, err)
 	}
