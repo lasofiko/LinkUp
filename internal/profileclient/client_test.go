@@ -301,7 +301,7 @@ func TestGetProfileCancellation(t *testing.T) {
 
 type testUsers struct{}
 
-func (testUsers) GetByID(id int) (domain.User, error) {
+func (testUsers) GetByID(_ context.Context, id int) (domain.User, error) {
 	if id != 1 && id != 2 {
 		return domain.User{}, domain.ErrUserNotFound
 	}

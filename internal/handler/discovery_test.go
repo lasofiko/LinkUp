@@ -17,7 +17,7 @@ type DiscoveryFixture struct {
 	err      error
 }
 
-func (m *DiscoveryFixture) Discover(ctx context.Context, userID int) ([]domain.Profile, error) {
+func (m *DiscoveryFixture) Discover(_ context.Context, _ int) ([]domain.Profile, error) {
 	return m.profiles, m.err
 }
 
@@ -32,6 +32,7 @@ func TestDiscoveryHandler(t *testing.T) {
 		name           string
 		userID         int
 		query          string
+		serviceErr     error
 		expectedStatus int
 		checkResponse  func(t *testing.T, body string)
 	}{
@@ -43,7 +44,7 @@ func TestDiscoveryHandler(t *testing.T) {
 			checkResponse: func(t *testing.T, body string) {
 				var resp handler.DiscoveryResponse
 				if err := json.Unmarshal([]byte(body), &resp); err != nil {
-					t.Fatalf("failed to parse a response: %v", err)
+					t.Fatalf("failed to parse response: %v", err)
 				}
 				if len(resp.Items) != 2 {
 					t.Errorf("expected 2 items, got %d", len(resp.Items))
@@ -61,14 +62,13 @@ func TestDiscoveryHandler(t *testing.T) {
 			checkResponse: func(t *testing.T, body string) {
 				var resp handler.DiscoveryResponse
 				if err := json.Unmarshal([]byte(body), &resp); err != nil {
-					t.Fatalf("failed to parse a response: %v", err)
+					t.Fatalf("failed to parse response: %v", err)
 				}
-
 				if len(resp.Items) != 2 {
 					t.Errorf("expected 2 items matching 'Chess', got %d", len(resp.Items))
 				}
 				if resp.Items[0].UserID != 2 || resp.Items[1].UserID != 4 {
-					t.Errorf("unexpected matched user IDs: %v", resp.Items)
+					t.Errorf("unexpected matched user IDs: %+v", resp.Items)
 				}
 			},
 		},
@@ -97,6 +97,18 @@ func TestDiscoveryHandler(t *testing.T) {
 			expectedStatus: http.StatusBadRequest,
 		},
 		{
+			name:           "error: empty parameter values",
+			userID:         1,
+			query:          "?limit=",
+			expectedStatus: http.StatusBadRequest,
+		},
+		{
+			name:           "error: empty interest value",
+			userID:         1,
+			query:          "?interest=%20%20",
+			expectedStatus: http.StatusBadRequest,
+		},
+		{
 			name:           "error: invalid limit out of range",
 			userID:         1,
 			query:          "?limit=100",
@@ -107,20 +119,32 @@ func TestDiscoveryHandler(t *testing.T) {
 		{name: "error: empty interest", userID: 1, query: "?interest=%20", expectedStatus: http.StatusBadRequest},
 		{name: "error: malformed query", userID: 1, query: "?limit=%ZZ", expectedStatus: http.StatusBadRequest},
 		{
+			name:           "error: limit overflow",
+			userID:         1,
+			query:          "?limit=99999999999999999999999",
+			expectedStatus: http.StatusBadRequest,
+		},
+		{
 			name:           "error: missing user in context",
 			userID:         0,
 			query:          "",
 			expectedStatus: http.StatusBadRequest,
 		},
+		{
+			name:           "error: missing profile returns 404",
+			userID:         999,
+			query:          "",
+			serviceErr:     domain.ErrProfileNotFound,
+			expectedStatus: http.StatusNotFound,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			disc := &DiscoveryFixture{profiles: mockProfiles, err: nil}
+			disc := &DiscoveryFixture{profiles: mockProfiles, err: tt.serviceErr}
 			handlerFunc := handler.DiscoveryHandler(disc)
 
 			req := httptest.NewRequest(http.MethodGet, "/v1/me/discovery"+tt.query, nil)
-
 			if tt.userID > 0 {
 				ctx := handler.WithCurrentUserID(req.Context(), tt.userID)
 				req = req.WithContext(ctx)
@@ -143,17 +167,23 @@ func TestDiscoveryHandler(t *testing.T) {
 func TestDiscoveryUsesIdentityMiddlewareAndSharedErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
+		header string
+		setHdr bool
 		err    error
 		status int
 	}{
-		{"success", nil, http.StatusOK},
-		{"missing profile", fmt.Errorf("lookup: %w", domain.ErrProfileNotFound), http.StatusNotFound},
-		{"timeout", context.DeadlineExceeded, http.StatusGatewayTimeout},
+		{"success", "1", true, nil, http.StatusOK},
+		{"missing profile", "1", true, fmt.Errorf("lookup: %w", domain.ErrProfileNotFound), http.StatusNotFound},
+		{"timeout", "1", true, context.DeadlineExceeded, http.StatusGatewayTimeout},
+		{"missing user header", "", false, nil, http.StatusBadRequest},
+		{"invalid user header", "0", true, nil, http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := handler.IdentityMiddleware(handler.DiscoveryHandler(&DiscoveryFixture{err: tc.err}))
 			req := httptest.NewRequest(http.MethodGet, "/v1/me/discovery", nil)
-			req.Header.Set(handler.DemoUserHeader, "1")
+			if tc.setHdr {
+				req.Header.Set(handler.DemoUserHeader, tc.header)
+			}
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, req)
 			if w.Code != tc.status {

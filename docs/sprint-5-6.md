@@ -77,3 +77,32 @@ RPC и Profile API запускаются внутри теста на реал�
 GitHub Actions и GitLab CI выполняют gofmt, build, test, vet и `make accept-mvp`
 (race). В обязательных PostgreSQL-проверках недоступная БД — ошибка, а не skip.
 Обычный `go test ./...` без явного URL по-прежнему удобен для старых unit-тестов.
+
+## Конкурентность и замер discovery
+
+`GetProfile` текущего пользователя и `ListProfiles` независимы, поэтому выполняются
+двумя горутинами через `errgroup.WithContext`. Ошибка одного чтения отменяет другое;
+число дополнительных операций ограничено двумя. Однотипные чтения интересов и пар
+не распараллеливаются по кандидатам: `ListProfiles` использует один `LEFT JOIN`,
+а фильтрация пар — один `DiscoveryExclusions`. `TestRecommendReadsProfilesConcurrently`
+и `TestPairCandidatesUsesBatchExclusions` фиксируют оба решения.
+
+Для сравнения стратегий предусмотрены benchmarks:
+
+```sh
+go test ./internal/matching -run '^$' \
+  -bench BenchmarkRecommendProfileReads -benchmem -count=10
+
+LINKUP_TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/linkup_test?sslmode=disable' \
+  go test ./internal/repository/postgres -run '^$' \
+  -bench BenchmarkDiscoveryRepositoryReads -benchmem -count=10
+```
+
+Первый benchmark моделирует задержку 1 мс у каждого независимого чтения и сравнивает
+последовательное выполнение с конкурентным. PostgreSQL-benchmark создаёт 101 профиль
+с двумя интересами и 98 пар. Подтесты сравнивают последовательный N+1, N+1 с лимитом
+10 параллельных запросов и batch. Для отчёта фиксируются `ns/op`, `B/op`, `allocs/op`
+и число SQL-запросов: у batch один запрос за список профилей с интересами и один за
+исключения пар независимо от числа кандидатов. Замеры выполняются на одном наборе
+данных и с одинаковыми настройками пула; `-race` для корректности запускается отдельно
+от измерения производительности.

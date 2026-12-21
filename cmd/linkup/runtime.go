@@ -82,12 +82,13 @@ func (p reactionProfiles) GetProfile(ctx context.Context, userID int) (domain.Pr
 // отвечают 503 not_ready.
 func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRuntime, error) {
 	var cleanups cleanupStack
-	users := memory.NewUserRepository()
+	memoryUsers := memory.NewUserRepository()
 	for _, user := range demoUsers {
-		if err := users.Create(user); err != nil {
+		if err := memoryUsers.Create(user); err != nil {
 			return nil, fmt.Errorf("seed demo user: %w", err)
 		}
 	}
+	var users usecase.EligibilityUserReader = memoryUsers
 
 	var profiles profilesStore = memory.NewProfiles(demoProfiles)
 	var pairs pairCommands = memory.NewPairStore()
@@ -112,6 +113,7 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRu
 		}
 		profiles = postgres.NewProfileRepository(db)
 		pairs = postgres.NewPairStore(db)
+		users = postgres.NewUserRepository(db)
 		probeDB = func(ctx context.Context) error {
 			if err := db.PingContext(ctx); err != nil {
 				return err
@@ -127,7 +129,11 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRu
 	discovery := matching.NewDiscoveryService(profiles)
 	var checkRanking func(context.Context) error
 	if cfg.RankingAddress != "local" {
-		client := ranking.Client{Address: cfg.RankingAddress}
+		client, err := ranking.NewClient(cfg.RankingAddress)
+		if err != nil {
+			return nil, errors.Join(err, cleanups.close())
+		}
+		cleanups.add(client.Close)
 		if cfg.RankingFallback {
 			discovery = matching.NewFallbackDiscoveryService(profiles, client.Rank)
 		} else {

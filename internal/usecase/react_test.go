@@ -40,7 +40,7 @@ func (f *reactFixture) record(call string) error {
 	return nil
 }
 
-func (f *reactFixture) GetByID(id int) (domain.User, error) {
+func (f *reactFixture) GetByID(_ context.Context, id int) (domain.User, error) {
 	if err := f.record(fmt.Sprintf("user:%d", id)); err != nil {
 		return domain.User{}, err
 	}

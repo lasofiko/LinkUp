@@ -27,11 +27,11 @@ func (s *ReactService) React(ctx context.Context, fromUserID, toUserID int) (int
 	if err := ctx.Err(); err != nil {
 		return interaction.State{}, err
 	}
-	user, err := s.users.GetByID(fromUserID)
+	user, err := s.users.GetByID(ctx, fromUserID)
 	if err != nil {
 		return interaction.State{}, fmt.Errorf("get reacting user %d: %w", fromUserID, err)
 	}
-	candidate, err := s.users.GetByID(toUserID)
+	candidate, err := s.users.GetByID(ctx, toUserID)
 	if err != nil {
 		return interaction.State{}, fmt.Errorf("get reaction candidate %d: %w", toUserID, err)
 	}

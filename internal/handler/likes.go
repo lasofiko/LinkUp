@@ -4,15 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"net"
-	"net/http"
-	"strconv"
-
 	"github.com/lasofiko/LinkUp/internal/domain"
 	"github.com/lasofiko/LinkUp/internal/interaction"
 	"github.com/lasofiko/LinkUp/internal/profileclient"
 	"github.com/lasofiko/LinkUp/internal/usecase"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
 )
 
 func requestIDs(r *http.Request) (int, int, bool) {

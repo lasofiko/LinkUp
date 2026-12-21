@@ -8,7 +8,7 @@ import (
 )
 
 type EligibilityUserReader interface {
-	GetByID(id int) (domain.User, error)
+	GetByID(ctx context.Context, id int) (domain.User, error)
 }
 
 type EligibilityProfileReader interface {
@@ -42,12 +42,12 @@ func (s *CandidateEligibilityService) Check(
 	userID int,
 	candidateID int,
 ) (domain.EligibilityStatus, error) {
-	user, err := s.users.GetByID(userID)
+	user, err := s.users.GetByID(ctx, userID)
 	if err != nil {
 		return "", fmt.Errorf("get user %d: %w", userID, err)
 	}
 
-	candidate, err := s.users.GetByID(candidateID)
+	candidate, err := s.users.GetByID(ctx, candidateID)
 	if err != nil {
 		return "", fmt.Errorf("get candidate %d: %w", candidateID, err)
 	}

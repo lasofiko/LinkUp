@@ -8,7 +8,8 @@
 ## 1. Запуск стенда
 
 ```bash
-cp .env.example .env   # задать свой POSTGRES_PASSWORD
+cp .env.example .env   # если файла ещё нет
+# Заполнить POSTGRES_PASSWORD в .env перед запуском.
 make stack-up          # запустить стенд, применить миграции и загрузить демопользователей 1–5
 make fixtures          # дополнительно загрузить фикстуры приёмки 101–106
 make ready             # GET /live -> 200, GET /ready -> 200
@@ -17,11 +18,16 @@ make ready             # GET /live -> 200, GET /ready -> 200
 Образы фиксированы (`golang:1.27.1-alpine`, `alpine:3.21`, `postgres:17.2-alpine`).
 Внутри Compose backend обращается к сервисам по внутренним адресам:
 `postgres:5432`, `http://profile-api:8081`, `ranking:8082`.
-Порты стенда на хосте доступны через `127.0.0.1`.
-В примере `.env` переменные `DATABASE_URL`, `MIGRATIONS_DIR`, `LINKUP_ADDR`,
-`PROFILE_BASE_URL` и `LINKUP_RANKING_ADDR` предназначены для запуска
-процессов на хосте. Для стенда из `.env` берутся `POSTGRES_PASSWORD`,
-лимиты очереди и активных запросов, настройки fallback, таймаутов и readiness.
+Backend доступен на `127.0.0.1:8080`. Порт PostgreSQL доступен только на
+`127.0.0.1:5432` для локальной приёмки. Profile API и ranking доступны внутри
+Compose, а маршрут переключения режимов Profile API доступен только в тестовой
+заглушке.
+
+Compose требует `POSTGRES_PASSWORD` из `.env` или окружения. Для существующего
+volume укажите действующий пароль базы: переменная инициализации PostgreSQL
+задаёт пароль только при первом запуске на пустом volume. Адреса и каталог
+миграций из `.env.example` предназначены для процессов на хосте. В контейнерах
+используются внутренние адреса и путь `/app/migrations`.
 Все процессы запущены через exec-form `ENTRYPOINT`, поэтому `SIGTERM`
 от `docker compose stop` попадает напрямую в приложение.
 
@@ -51,7 +57,10 @@ make ready             # GET /live -> 200, GET /ready -> 200
 - недоступный `102`, активный match `105` и заблокированный `106` исключаются из выдачи;
 - `104` остаётся в выдаче, потому что его лайк входящий.
 
-Команды взаимодействия проверяйте на демопользователях `1–5`, которых обслуживает Profile API:
+Команды взаимодействия работают для любых пользователей из общей таблицы
+`users`: демопользователи `1–5` (после `make stack-up`) и фикстурные
+`101–106` (после `make fixtures`). Наличие участников команды проверяется
+по `users` в PostgreSQL, профили — через Profile API.
 
 - `PUT /v1/me/likes/{id}` — лайк; повтор — no-op; взаимный лайк создаёт match;
 - `DELETE /v1/me/likes/{id}` — Revoke: удаляет только свой лайк, сохраняет
@@ -63,7 +72,8 @@ make ready             # GET /live -> 200, GET /ready -> 200
 Автоматическая проверка сценария, который создаёт данные через API:
 
 ```bash
-make accept-mvp
+PGPASSWORD='<пароль из .env>' make accept-mvp \
+  LINKUP_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/linkup_test?sslmode=disable'
 ```
 
 ## 4. Отказ и восстановление PostgreSQL
@@ -76,15 +86,18 @@ make accept-mvp
 4. Реальные SQL-ошибки в момент сбоя обрабатываются до обновления снимка:
    повторяемые сбои сериализации → `503 transaction_retryable`, потерянное
    подтверждение COMMIT → `503 commit_unconfirmed` (сначала перечитайте
-   состояние пары через `GET /v1/me/pairs/{id}`).
+   состояние пары через `GET /v1/me/pairs/{id}`). Отмена запроса
+   одновременно с потерей подтверждения COMMIT классифицируется так же:
+   COMMIT мог быть выполнен, слепой повтор недопустим. Оба сценария
+   покрыты приёмкой `make accept-mvp`.
 5. Восстановите БД: `docker compose start postgres`. После двух подряд
    успешных проверок `GET /ready` снова возвращает `200`, данные на месте.
 
 ## 5. Отказ и восстановление ranking
 
-Установите `LINKUP_RANKING_FALLBACK=true` в `.env` и выполните `make stack-up`
-для первоначального запуска. На уже запущенном стенде примените настройку
-командой `docker compose up -d backend`.
+На запущенном стенде установите `LINKUP_RANKING_FALLBACK=true` в `.env`
+и пересоздайте backend командой `docker compose up -d backend`. Когда
+`make ready` снова проходит, проверьте ответы при остановленном ranking:
 
 ```bash
 docker compose stop ranking
@@ -93,8 +106,9 @@ curl -fsS -H 'X-Demo-User: 1' http://127.0.0.1:8080/v1/me/discovery
 docker compose start ranking
 ```
 
-При работающей БД оба запроса возвращают HTTP 200, а выдача строится
-локально. После запуска ranking backend снова отправляет запросы по RPC.
+При работающей БД обе команды `curl` возвращают HTTP 200, а выдача
+содержит `"fallback":true`. С `LINKUP_RANKING_FALLBACK=false` после
+проверки readiness остановка ranking приводит к `503 not_ready`.
 
 ## 6. Пересоздание backend без seed
 
@@ -114,8 +128,8 @@ docker compose up -d backend   # стартует без migrate и без fixtu
   отмена соединений → ожидание выхода handlers → остановка monitor →
   закрытие клиентов и пула БД.
 - При стандартном `LINKUP_SHUTDOWN_TIMEOUT=10s` внешний срок остановки
-  контейнера `stop_grace_period: 15s` даёт 5 с на cleanup. Если увеличиваете
-  таймаут backend, увеличьте и `stop_grace_period` в Compose.
+  контейнера `stop_grace_period: 15s` даёт 5 с на cleanup. При увеличении
+  таймаута backend увеличьте и `stop_grace_period` в Compose.
 - Остановить всё с сохранением данных: `docker compose down`.
 - Полное удаление данных стенда: `docker compose down -v`.
 - Восстановление из резервной копии (пример):

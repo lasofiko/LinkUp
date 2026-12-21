@@ -75,8 +75,8 @@ func TestPairDiscoveryReadsSavedChanges(t *testing.T) {
 
 type failingPairCandidates struct{ err error }
 
-func (s failingPairCandidates) RecommendFiltered(context.Context, int, matching.CandidateFilter) ([]domain.Profile, error) {
-	return nil, s.err
+func (s failingPairCandidates) RecommendFiltered(context.Context, int, matching.CandidateFilter) ([]domain.Profile, bool, error) {
+	return nil, false, s.err
 }
 
 func TestPairDiscoverySearchError(t *testing.T) {
@@ -238,5 +238,40 @@ func TestPairDiscoveryFiltersCandidatesBeforeRanking(t *testing.T) {
 	got, err := service.Discover(context.Background(), 1)
 	if err != nil || len(got) != 1 || got[0].UserID != 4 {
 		t.Fatalf("Discover() = %#v, %v; want only user 4", got, err)
+	}
+}
+
+type batchPairReader struct {
+	excluded       map[int]struct{}
+	exclusionCalls int
+	loadCalls      int
+}
+
+func (r *batchPairReader) Load(context.Context, interaction.Pair) (interaction.State, bool, error) {
+	r.loadCalls++
+	return interaction.State{}, false, nil
+}
+
+func (r *batchPairReader) DiscoveryExclusions(context.Context, int) (map[int]struct{}, error) {
+	r.exclusionCalls++
+	return r.excluded, nil
+}
+
+func TestPairCandidatesUsesBatchExclusions(t *testing.T) {
+	reader := &batchPairReader{excluded: map[int]struct{}{3: {}}}
+	candidates := make([]domain.Profile, 0, 101)
+	for userID := 1; userID <= 101; userID++ {
+		candidates = append(candidates, domain.Profile{UserID: userID, Available: true})
+	}
+
+	got, err := FilterPairCandidates(context.Background(), 1, candidates, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reader.exclusionCalls != 1 || reader.loadCalls != 0 {
+		t.Fatalf("batch reads=%d, individual loads=%d; want 1 and 0", reader.exclusionCalls, reader.loadCalls)
+	}
+	if len(got) != 99 {
+		t.Fatalf("got %d candidates, want 99 after self and excluded candidate filtering", len(got))
 	}
 }

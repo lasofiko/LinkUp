@@ -1,8 +1,12 @@
 name: linkup
 
+x-database-env: &database-env
+  DATABASE_URL: postgres://postgres@postgres:5432/linkup?sslmode=disable
+  PGPASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+
 x-backend-env: &backend-env
+  <<: *database-env
   LINKUP_STORE: postgres
-  DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/linkup?sslmode=disable
   MIGRATIONS_DIR: /app/migrations
   LINKUP_ACTIVE_REQUESTS: ${LINKUP_ACTIVE_REQUESTS:-4}
   LINKUP_QUEUED_REQUESTS: ${LINKUP_QUEUED_REQUESTS:-8}
@@ -18,7 +22,7 @@ services:
     container_name: linkup-postgres
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
       POSTGRES_DB: linkup
     ports:
       - "127.0.0.1:5432:5432"
@@ -38,11 +42,15 @@ services:
       target: profile-api
     image: linkup/profile-api:0.1.0
     environment:
+      <<: *database-env
       PROFILE_API_ADDR: 0.0.0.0:8081
-    ports:
-      - "127.0.0.1:8081:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # /healthz проверяет доступность БД и не зависит от загруженности
+    # фикстурами: пользователи 101–106 появляются только после fixtures.
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8081/v1/profiles/1"]
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/healthz"]
       interval: 2s
       timeout: 2s
       retries: 15
@@ -55,8 +63,7 @@ services:
     image: linkup/ranking:0.1.0
     environment:
       RANKING_ADDR: 0.0.0.0:8082
-    ports:
-      - "127.0.0.1:8082:8082"
+      RANKING_SHUTDOWN_TIMEOUT: 5s
     healthcheck:
       test: ["CMD", "nc", "-z", "localhost", "8082"]
       interval: 2s

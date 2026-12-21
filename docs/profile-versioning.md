@@ -10,10 +10,9 @@
 
 Существующий `profilemock.NewHandler()` с демонстрационными данными остаётся
 тестовой заглушкой; **в рабочем `cmd/profile-api` используется**
-`profilemock.NewHandlerWithSource(postgres.NewProfileRepository(db))`. Режимы
-`ok`, `missing`, `error`, `slow`, `large` оставлены для управляемых проверок
-HTTP-зависимости. В режиме `ok` профиль поступает из БД, а не из независимой
-копии тестовых данных.
+`profilemock.NewHandlerWithSource(postgres.NewProfileRepository(db))`. Сервис
+читает профили из PostgreSQL. Режимы `ok`, `missing`, `error`, `slow`, `large`
+доступны в тестовой заглушке для управляемых проверок HTTP-зависимости.
 
 При установке лайка backend обращается к Profile API, чтобы сохранить HTTP-
 контракт и проверку режимов отказа, и читает локальный профиль из PostgreSQL
@@ -110,10 +109,10 @@ COMMIT может оставить исход неподтверждённым; 
 `PROFILE_TIMEOUT` (500ms по умолчанию) относится **к HTTP-клиенту backend**,
 а не к таймауту сервера Profile API.
 
-Режимы меняются через `PUT /__admin/mode/{mode}` без `X-Demo-User`:
+Тестовая заглушка переключает режимы через `PUT /__admin/mode/{mode}`:
 `missing` возвращает 404, `error` — 500, `slow` задерживает ответ на 2s
 с учётом отмены запроса, `large` возвращает тело больше клиентского лимита,
-`ok` читает актуальные данные PostgreSQL. В стандартном backend HTTP-ошибки
+`ok` возвращает профиль из тестовых данных. В backend HTTP-ошибки
 Profile API классифицируются как 404, 502 (`dependency_failure`) или 504
 (`dependency_timeout`); предел тела и строгий JSON проверяются клиентом.
 
