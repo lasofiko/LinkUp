@@ -68,6 +68,10 @@ curl -fsS -X PUT -H 'X-Demo-User: 101' http://127.0.0.1:8080/v1/me/blocks/103
 - недоступный `102`, активный match `105` и заблокированный `106` исключаются из выдачи;
 - `104` остаётся в выдаче, потому что его лайк входящий.
 
+Повторный `make fixtures` восстанавливает исходное состояние четырёх
+демонстрационных пар пользователя 101. Остальные пары и существующие
+профили сохраняются.
+
 Команды взаимодействия работают для любых пользователей из общей таблицы
 `users`: демопользователи `1–5` (после `make stack-up`) и фикстурные
 `101–106` (после `make fixtures`). Наличие участников команды проверяется
@@ -83,8 +87,7 @@ curl -fsS -X PUT -H 'X-Demo-User: 101' http://127.0.0.1:8080/v1/me/blocks/103
 Автоматическая проверка сценария, который создаёт данные через API:
 
 ```bash
-PGPASSWORD='<пароль из .env>' make accept-mvp \
-  LINKUP_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/linkup_test?sslmode=disable'
+PGPASSWORD='<пароль из .env>' make accept-mvp
 ```
 
 ## 4. Отказ и восстановление PostgreSQL
@@ -133,6 +136,12 @@ backend теми же командами, убедитесь в готовнос
 Опросите `curl -si http://127.0.0.1:8080/ready`: после обновления снимка
 readiness ответ станет `503 not_ready`. В конце снова запустите ranking
 командой `docker compose up -d --wait ranking`.
+
+Для проверки холодного запуска включите fallback в `.env`, остановите
+`ranking` и `backend`, затем запустите `docker compose up -d --wait backend`.
+Compose запускает PostgreSQL и Profile API. После прогрева readiness
+повторите запросы к `/ready` и discovery из примера выше. В строгом режиме
+backend тоже стартует, но `/ready` остаётся `503` до запуска ranking.
 
 ## 6. Пересоздание backend без seed
 

@@ -41,7 +41,7 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	server := grpc.NewServer(grpc.MaxRecvMsgSize(64 << 10))
+	server := grpc.NewServer(grpc.MaxRecvMsgSize(ranking.MaxMessageBytes))
 	pb.RegisterRankingServer(server, ranking.Service{})
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()

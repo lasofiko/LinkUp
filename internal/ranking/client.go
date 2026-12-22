@@ -13,6 +13,7 @@ import (
 	pb "github.com/lasofiko/LinkUp/internal/ranking/pb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
 )
 
 const RPCTimeout = 300 * time.Millisecond
@@ -31,7 +32,7 @@ func NewClient(addr string) (*Client, error) {
 	}
 	conn, err := grpc.NewClient(addr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(64<<10), grpc.MaxCallSendMsgSize(64<<10)))
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(MaxMessageBytes), grpc.MaxCallSendMsgSize(MaxMessageBytes)))
 	if err != nil {
 		return nil, fmt.Errorf("ranking client: %w", err)
 	}
@@ -60,21 +61,21 @@ func (c *Client) Ping(ctx context.Context) error {
 }
 
 func normalizedInterests(values []domain.Interest) ([]string, error) {
-	if len(values) > 100 {
-		return nil, fmt.Errorf("%w: too many interests", ErrInvalidFeatures)
-	}
 	result := make([]string, 0, len(values))
 	seen := make(map[string]struct{}, len(values))
 	for _, value := range values {
 		n := strings.ToLower(strings.TrimSpace(string(value)))
-		if n == "" || len(n) > 128 {
-			return nil, fmt.Errorf("%w: invalid interest", ErrInvalidFeatures)
+		if n == "" || len(n) > domain.MaxInterestBytes {
+			return nil, fmt.Errorf("%w: invalid interest", domain.ErrRankingProfileUnsupported)
 		}
 		if _, ok := seen[n]; ok {
 			continue
 		}
 		seen[n] = struct{}{}
 		result = append(result, n)
+	}
+	if len(result) > domain.MaxProfileInterests {
+		return nil, fmt.Errorf("%w: too many interests", domain.ErrRankingProfileUnsupported)
 	}
 	slices.Sort(result)
 	return result, nil
@@ -111,14 +112,11 @@ func (c *Client) Rank(ctx context.Context, target domain.Profile, candidates []d
 		return nil, err
 	}
 	eligible := matching.MatchCandidates(target, candidates)
-	if len(eligible) > MaxCandidates {
-		return nil, fmt.Errorf("%w: more than %d candidates", ErrInvalidFeatures, MaxCandidates)
-	}
 	targetInterests, err := normalizedInterests(target.Interests)
 	if err != nil {
 		return nil, err
 	}
-	request := &pb.RankRequest{TargetInterests: targetInterests, Candidates: make([]*pb.Candidate, 0, len(eligible))}
+	features := make([]*pb.Candidate, 0, len(eligible))
 	ids := make([]int64, 0, len(eligible))
 	byID := make(map[int64]domain.Profile, len(eligible))
 	for _, profile := range eligible {
@@ -135,28 +133,54 @@ func (c *Client) Rank(ctx context.Context, target domain.Profile, candidates []d
 		}
 		ids = append(ids, id)
 		byID[id] = profile
-		request.Candidates = append(request.Candidates, &pb.Candidate{UserId: id, Interests: interests})
+		features = append(features, &pb.Candidate{UserId: id, Interests: interests})
 	}
 	call, cancel := context.WithTimeout(ctx, RPCTimeout)
 	defer cancel()
-	response, err := c.stub.Rank(call, request)
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		return nil, err
-	}
-	if response == nil {
-		return nil, fmt.Errorf("%w: nil response", ErrInvalidPermutation)
-	}
-	if err := ValidatePermutation(ids, response.GetUserIds()); err != nil {
-		return nil, err
-	}
+
+	// MatchCandidates already orders the list by the same comparator as the
+	// ranking service. Contiguous batches preserve that order across pages.
+	request := &pb.RankRequest{TargetInterests: targetInterests}
+	baseSize := proto.Size(request)
 	result := make([]domain.Profile, 0, len(ids))
-	for _, id := range response.GetUserIds() {
-		p := byID[id]
-		p.Interests = slices.Clone(p.Interests)
-		result = append(result, p)
+	for {
+		batchSize := 0
+		messageSize := baseSize
+		for batchSize < min(len(features), MaxCandidates) {
+			// Include the repeated field's tag and length prefix in the size.
+			fieldSize := proto.Size(&pb.RankRequest{Candidates: features[batchSize : batchSize+1]})
+			if messageSize+fieldSize > MaxMessageBytes {
+				break
+			}
+			messageSize += fieldSize
+			batchSize++
+		}
+		if batchSize == 0 && len(features) != 0 {
+			return nil, fmt.Errorf("%w: ranking candidate exceeds the RPC message size", domain.ErrRankingProfileUnsupported)
+		}
+		request.Candidates = features[:batchSize]
+		response, err := c.stub.Rank(call, request)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			return nil, err
+		}
+		if response == nil {
+			return nil, fmt.Errorf("%w: nil response", ErrInvalidPermutation)
+		}
+		if err := ValidatePermutation(ids[:batchSize], response.GetUserIds()); err != nil {
+			return nil, err
+		}
+		for _, id := range response.GetUserIds() {
+			p := byID[id]
+			p.Interests = slices.Clone(p.Interests)
+			result = append(result, p)
+		}
+		features = features[batchSize:]
+		ids = ids[batchSize:]
+		if len(features) == 0 {
+			return result, nil
+		}
 	}
-	return result, nil
 }

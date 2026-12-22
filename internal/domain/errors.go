@@ -18,3 +18,5 @@ var (
 	ErrTransactionRetryable = errors.New("transaction can be retried")
 	ErrCommitUnconfirmed    = errors.New("commit outcome is unknown")
 )
+
+var ErrRankingProfileUnsupported = errors.New("profile interests cannot be represented by ranking")

@@ -2,6 +2,7 @@ package matching
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/lasofiko/LinkUp/internal/domain"
@@ -81,7 +82,9 @@ func (s *DiscoveryService) RecommendFiltered(ctx context.Context, userID int, fi
 		if err == nil {
 			return result, false, nil
 		}
-		if !s.fallback {
+		// Old profiles may contain interests rejected by today's RPC limits.
+		// Local ranking preserves their scores without sending unsupported data.
+		if !s.fallback && !errors.Is(err, domain.ErrRankingProfileUnsupported) {
 			return nil, false, err
 		}
 	}

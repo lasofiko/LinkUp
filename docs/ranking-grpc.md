@@ -4,9 +4,11 @@
 
 The HTTP backend filters candidates (own profile, availability, city, at least one
 common interest, outgoing likes, matches and blocks). Ranking does **not** make
-those decisions and does not access PostgreSQL. It receives only a target's
-interests and at most **100 unique** candidate IDs with their interests. User
-IDs are the sole identity of the ordered results.
+those decisions and does not access PostgreSQL. Each RPC receives only the
+target's interests and at most **100 unique** candidate IDs with their interests,
+within a **64 KiB** message. The backend partitions the globally ordered
+candidate list into contiguous batches, validates each response and applies
+HTTP pagination to the combined result. User IDs identify the ordered results.
 
 Schema: `proto/ranking/v1/ranking.proto`; checked-in Go bindings:
 `internal/ranking/pb/`. To reproduce them, install `protoc` and run
@@ -31,8 +33,9 @@ smaller ID. `matching.MatchCandidates` implements the same local order.
 ## Client and failure handling
 
 `ranking.NewClient(address)` creates one reusable gRPC ClientConn. Each
-`Ping`/`Rank` uses `context.WithTimeout(parent, 300*time.Millisecond)`;
-when the parent is canceled, that cancellation wins. Backend owns the
+`Ping` or complete `Rank` operation uses a 300 ms budget, shared by all
+batches of the same ranking request. Parent cancellation takes precedence.
+Backend owns the
 connection, closes it during its existing reverse-order cleanup after HTTP
 drain, and does not open a new connection on each request.
 
@@ -49,6 +52,11 @@ A canceled HTTP request **never** becomes a successful fallback. When
 `LINKUP_RANKING_FALLBACK=false`, ranking errors propagate and strict readiness
 includes a gRPC Ping. The `fallback` property is added only to runtime
 discovery responses; older handler test stubs retain their previous JSON.
+
+Profile edits accept up to 100 interests, each up to 128 bytes after
+normalization. A legacy profile outside those bounds uses local ranking
+for that discovery request and reports `"fallback":true`, also in strict
+mode. Strict readiness still checks the ranking service.
 
 ## Running
 

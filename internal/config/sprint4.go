@@ -41,7 +41,7 @@ func loadStore() (StoreConfig, error) {
 
 	return StoreConfig{
 		Backend:         backend,
-		DatabaseURL:     envString("DATABASE_URL", "postgres://postgres:postgres@localhost:5432/linkup?sslmode=disable"),
+		DatabaseURL:     envString("DATABASE_URL", "postgres://postgres@127.0.0.1:5432/linkup?sslmode=disable"),
 		MigrationsDir:   envString("MIGRATIONS_DIR", "migrations"),
 		MaxOpenConns:    maxOpenConns,
 		MaxIdleConns:    maxIdleConns,

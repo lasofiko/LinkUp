@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 
@@ -18,19 +17,36 @@ func TestSeedFixtures(t *testing.T) {
 	if err := SeedFixtures(ctx, db); err != nil {
 		t.Fatalf("seed fixtures: %v", err)
 	}
-	// Повторный запуск идемпотентен.
+	store := NewPairStore(db)
+	anchor := FixtureSuitableID
+	emptyPair, _ := interaction.NewPair(anchor, FixtureEmptyPairID)
+	for _, users := range [][2]int{{anchor, FixtureEmptyPairID}, {FixtureEmptyPairID, anchor}} {
+		if _, err := store.Update(ctx, emptyPair, func(state interaction.State) (interaction.State, bool, error) {
+			return interaction.ApplyLike(state, users[0], users[1])
+		}); err != nil {
+			t.Fatalf("like fixture pair: %v", err)
+		}
+	}
+	if _, err := store.Block(ctx, emptyPair); err != nil {
+		t.Fatalf("block fixture pair: %v", err)
+	}
+	otherPair, _ := interaction.NewPair(FixtureEmptyPairID, FixtureSingleLikeID)
+	if _, err := store.Block(ctx, otherPair); err != nil {
+		t.Fatalf("block pair outside the replay: %v", err)
+	}
+	// Replaying the demo must restore only the preconfigured fixture pairs.
 	if err := SeedFixtures(ctx, db); err != nil {
 		t.Fatalf("repeat seed fixtures: %v", err)
 	}
 
-	store := NewPairStore(db)
-	anchor := FixtureSuitableID
-
 	// Отсутствие реакций: пара зарегистрирована, реакций нет.
-	emptyPair, _ := interaction.NewPair(anchor, FixtureEmptyPairID)
 	state, found, err := store.Load(ctx, emptyPair)
-	if err != nil || !found || state.HasLike(anchor, FixtureEmptyPairID) || state.Blocked || state.MatchID != 0 {
+	if err != nil || !found || state.HasLike(anchor, FixtureEmptyPairID) || state.HasLike(FixtureEmptyPairID, anchor) || state.Blocked || state.MatchID != 0 {
 		t.Fatalf("empty pair: found=%v state=%+v err=%v", found, state, err)
+	}
+	state, found, err = store.Load(ctx, otherPair)
+	if err != nil || !found || !state.Blocked {
+		t.Fatalf("unrelated pair was reset: found=%v state=%+v err=%v", found, state, err)
 	}
 
 	// Одиночный лайк 104 -> 101.
@@ -87,11 +103,7 @@ func TestCheckSchemaAndRedact(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = db.ExecContext(ctx, "DROP SCHEMA IF EXISTS empty_schema CASCADE") })
 
-	url := os.Getenv("LINKUP_TEST_DATABASE_URL")
-	if url == "" {
-		url = "postgres://postgres:postgres@localhost:5432/linkup_test?sslmode=disable"
-	}
-	emptyDB, err := OpenDB(url+"&search_path=empty_schema", DefaultPoolConfig())
+	emptyDB, err := OpenDB(testDatabaseURL()+"&search_path=empty_schema", DefaultPoolConfig())
 	if err != nil {
 		t.Fatal(err)
 	}

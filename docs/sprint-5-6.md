@@ -28,7 +28,7 @@
 При SIGINT/SIGTERM `Drain()` закрывает приём, отменяет ожидающих. Активные
 запросы получают время `LINKUP_SHUTDOWN_TIMEOUT`; по истечении срока
 `Server.Close()` отменяет HTTP context, а RPC-клиент закрывает своё соединение.
-Ranking — отдельный небольшой TCP RPC-сервис на `net/rpc`; алгоритм остаётся
+Ranking — отдельный gRPC-сервис; локальный алгоритм остаётся
 `matching.MatchCandidates`. В памяти доступен прежний режим `LINKUP_RANKING_ADDR=local`.
 
 ## HTTP-ошибки
@@ -53,8 +53,7 @@ PostgreSQL возвращает из отложенного триггера п�
 
 ```sh
 make db-up
-PGPASSWORD='<пароль из .env>' make accept-mvp \
-  LINKUP_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/linkup_test?sslmode=disable'
+PGPASSWORD='<пароль из .env>' make accept-mvp
 ```
 
 `accept-mvp` требует настоящую БД `linkup_test`. Можно задать другой тестовый

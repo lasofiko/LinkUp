@@ -3,7 +3,11 @@ package ranking_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,7 +58,7 @@ func serve(t *testing.T, addr string, impl pb.RankingServer) (string, func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := grpc.NewServer(grpc.MaxRecvMsgSize(64 << 10))
+	server := grpc.NewServer(grpc.MaxRecvMsgSize(ranking.MaxMessageBytes))
 	pb.RegisterRankingServer(server, impl)
 	finished := make(chan struct{})
 	go func() { _ = server.Serve(listener); close(finished) }()
@@ -91,6 +95,77 @@ func TestRealGRPCRankingJaccardAndPing(t *testing.T) {
 	}
 	if len(got) != 2 || got[0].UserID != 3 || got[1].UserID != 2 {
 		t.Fatalf("order: %+v", got)
+	}
+}
+
+type countingServer struct {
+	ranking.Service
+	calls atomic.Int32
+}
+
+func (s *countingServer) Rank(ctx context.Context, req *pb.RankRequest) (*pb.RankResponse, error) {
+	s.calls.Add(1)
+	return s.Service.Rank(ctx, req)
+}
+
+func TestGRPCClientBatchesByCountAndMessageSize(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		candidateCount int
+		largeFeatures  bool
+	}{
+		{"candidate count", ranking.MaxCandidates + 1, false},
+		{"encoded size", 10, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			impl := new(countingServer)
+			addr, stop := serve(t, "127.0.0.1:0", impl)
+			defer stop()
+			client := newClient(t, addr)
+			targetProfile := target()
+			profiles := make([]domain.Profile, 0, tt.candidateCount)
+			for i := tt.candidateCount; i > 0; i-- {
+				interests := []domain.Interest{"Go"}
+				if i%2 == 0 {
+					interests = append(interests, "Music")
+				}
+				if tt.largeFeatures {
+					for j := len(interests); j < domain.MaxProfileInterests; j++ {
+						interests = append(interests, domain.Interest(fmt.Sprintf("%03d%s", j, strings.Repeat("x", domain.MaxInterestBytes-3))))
+					}
+				}
+				profiles = append(profiles, domain.Profile{UserID: i + 1, City: "Moscow", Available: true, Interests: interests})
+			}
+			got, err := client.Rank(context.Background(), targetProfile, profiles)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := matching.MatchCandidates(targetProfile, profiles)
+			if !slices.EqualFunc(got, want, func(a, b domain.Profile) bool { return a.UserID == b.UserID }) {
+				t.Fatalf("ranking returned %d candidates in the wrong order, expected %d in global order", len(got), len(want))
+			}
+			if impl.calls.Load() < 2 {
+				t.Fatal("ranking request was not split into batches")
+			}
+		})
+	}
+}
+
+func TestLegacyProfileUsesLocalRankingInStrictMode(t *testing.T) {
+	impl := new(countingServer)
+	addr, stop := serve(t, "127.0.0.1:0", impl)
+	defer stop()
+	client := newClient(t, addr)
+	profiles := candidates()
+	profiles[0].Interests = append(profiles[0].Interests, domain.Interest(strings.Repeat("x", domain.MaxInterestBytes+1)))
+	profiles = append(profiles, target())
+	discovery := matching.NewRPCDiscoveryService(memory.NewProfiles(profiles), client.Rank)
+	result, fallback, err := discovery.RecommendWithFallback(context.Background(), target().UserID)
+	if err != nil || !fallback || len(result) != 2 || result[0].UserID != 3 || result[1].UserID != 2 {
+		t.Fatalf("legacy discovery: result=%+v fallback=%v err=%v", result, fallback, err)
+	}
+	if impl.calls.Load() != 0 {
+		t.Fatal("unsupported legacy profile was sent to ranking")
 	}
 }
 func TestGRPCServerRejectsInvalidBatch(t *testing.T) {
