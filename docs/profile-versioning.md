@@ -93,10 +93,11 @@ COMMIT может оставить исход неподтверждённым; 
 
 ## Запуск Profile API с общей БД
 
-1. Запустить PostgreSQL: `docker compose up -d --wait`.
-2. Применить миграции: запустить `cmd/linkup` с `LINKUP_STORE=postgres`
-   и тем же `DATABASE_URL`; backend применяет миграции при старте.
+1. Задать пароль в `.env` и запустить PostgreSQL через `make db-up`.
+2. Применить миграции командой `docker compose run --build --rm --no-deps migrate`.
+   Демопрофили загружаются через `docker compose run --build --rm --no-deps fixtures -demo-only`.
 3. Запустить `cmd/profile-api` с `DATABASE_URL` **той же рабочей базы**.
+   Если URL не содержит пароль, передать его через `PGPASSWORD`.
    `LINKUP_TEST_DATABASE_URL` используется только для тестов.
 4. Для простого локального запуска backend можно выбрать
    `LINKUP_RANKING_ADDR=local` вместо отдельного RPC-процесса.

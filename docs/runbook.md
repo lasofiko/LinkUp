@@ -8,7 +8,7 @@
 ## 1. Запуск стенда
 
 ```bash
-cp .env.example .env   # если файла ещё нет
+test -f .env || cp .env.example .env
 # Заполнить POSTGRES_PASSWORD в .env перед запуском.
 make stack-up          # запустить стенд, применить миграции и загрузить демопользователей 1–5
 make fixtures          # дополнительно загрузить фикстуры приёмки 101–106
@@ -51,7 +51,18 @@ volume укажите действующий пароль базы: переме
 
 ## 3. Основной сценарий приёмки через API
 
-После `make fixtures` проверяйте выдачу за пользователя `101`:
+После `make fixtures` проверяйте выдачу за пользователя `101`. Чтобы
+проверить лайк и блокировку на чистой паре из фикстур, выполните по порядку:
+
+```bash
+curl -fsS -H 'X-Demo-User: 101' http://127.0.0.1:8080/v1/me/discovery
+curl -fsS -X PUT -H 'X-Demo-User: 101' http://127.0.0.1:8080/v1/me/likes/103
+curl -fsS -X PUT -H 'X-Demo-User: 101' http://127.0.0.1:8080/v1/me/blocks/103
+```
+
+Все три запроса возвращают HTTP 200. После лайка ответ содержит
+`"liked":true`, а после блокировки — `"blocked":true` и `"liked":true`.
+Исходная выдача ожидается такой:
 
 - подходящий `103` (нет реакций) виден в выдаче `GET /v1/me/discovery`;
 - недоступный `102`, активный match `105` и заблокированный `106` исключаются из выдачи;
@@ -95,20 +106,33 @@ PGPASSWORD='<пароль из .env>' make accept-mvp \
 
 ## 5. Отказ и восстановление ranking
 
-На запущенном стенде установите `LINKUP_RANKING_FALLBACK=true` в `.env`
-и пересоздайте backend командой `docker compose up -d backend`. Когда
-`make ready` снова проходит, проверьте ответы при остановленном ranking:
+На запущенном стенде установите `LINKUP_RANKING_FALLBACK=true` и
+`LINKUP_COMMAND_TIMEOUT=1500ms` в `.env`. Пересоздайте backend и проверьте,
+что оба значения дошли до контейнера:
+
+```bash
+docker compose up -d --wait backend
+docker compose exec -T backend printenv LINKUP_RANKING_FALLBACK LINKUP_COMMAND_TIMEOUT
+make ready
+```
+
+Ожидаемые значения — `true` и `1500ms`. После успешного `make ready`:
 
 ```bash
 docker compose stop ranking
 curl -fsS http://127.0.0.1:8080/ready
 curl -fsS -H 'X-Demo-User: 1' http://127.0.0.1:8080/v1/me/discovery
-docker compose start ranking
+docker compose up -d --wait ranking
 ```
 
 При работающей БД обе команды `curl` возвращают HTTP 200, а выдача
-содержит `"fallback":true`. С `LINKUP_RANKING_FALLBACK=false` после
-проверки readiness остановка ranking приводит к `503 not_ready`.
+содержит `"fallback":true`. После восстановления ranking выдача снова использует RPC.
+
+Повторите сценарий с `LINKUP_RANKING_FALLBACK=false` в `.env`. Пересоздайте
+backend теми же командами, убедитесь в готовности и остановите ranking.
+Опросите `curl -si http://127.0.0.1:8080/ready`: после обновления снимка
+readiness ответ станет `503 not_ready`. В конце снова запустите ranking
+командой `docker compose up -d --wait ranking`.
 
 ## 6. Пересоздание backend без seed
 

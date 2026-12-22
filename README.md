@@ -176,13 +176,25 @@ Actual candidate IDs: [2]
 
 ## Запуск HTTP-сервисов
 
-В первом терминале запустите Profile API:
+Для запуска всего стенда через Compose используйте [runbook](docs/runbook.md).
+Чтобы запустить Go-процессы на хосте, задайте `POSTGRES_PASSWORD` в `.env`,
+поднимите PostgreSQL, примените миграции и загрузите демопрофили:
 
 ```sh
+make db-up
+docker compose run --build --rm --no-deps migrate
+docker compose run --build --rm --no-deps fixtures -demo-only
+```
+
+В первом терминале запустите Profile API с подключением к этой БД:
+
+```sh
+export DATABASE_URL='postgres://postgres@127.0.0.1:5432/linkup?sslmode=disable'
+export PGPASSWORD='<пароль из .env>'
 go run ./cmd/profile-api
 ```
 
-По умолчанию он слушает `127.0.0.1:8081` и начинает работу в режиме `ok`.
+По умолчанию он слушает `127.0.0.1:8081` и читает профили из PostgreSQL.
 
 Во втором терминале запустите ranking (RPC):
 
@@ -204,12 +216,9 @@ go run ./cmd/linkup
 Список профилей и профиль текущего пользователя для discovery остаются
 локальными. Данные консольных программ и HTTP-процессов независимы.
 
-Для долговременного хранения состояния пар вместо memory-режима:
-
-```sh
-make db-up
-make run
-```
+Для долговременного хранения состояния пар запускайте `make run` вместо
+`go run ./cmd/linkup`. Перед запуском задайте в терминале backend те же
+`DATABASE_URL` и `PGPASSWORD`, что и у Profile API.
 
 Profile API и ranking запускаются отдельно, как указано выше. Для старого
 локального режима без RPC можно установить `LINKUP_RANKING_ADDR=local`.
@@ -408,7 +417,9 @@ go test -race ./internal/repository/memory -count=1 -v
 
 # Интеграционные проверки блока и Like vs Block на отдельной БД.
 make db-up
-LINKUP_TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/linkup_test?sslmode=disable' go test -race ./internal/repository/postgres -count=1 -v
+PGPASSWORD='<пароль из .env>' \
+  LINKUP_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/linkup_test?sslmode=disable' \
+  go test -race ./internal/repository/postgres -count=1 -v
 ```
 
 На Windows, если линтер установлен в стандартный каталог Go, но не найден
@@ -429,17 +440,12 @@ GitLab CI запускает форматирование, сборку, тес�
 - В memory-режиме состояние пар и профилей теряется при завершении процесса.
   В PostgreSQL-режиме пары и изменения профилей сохраняются; демо-пользователи
   и начальные профили добавляются только если их ещё нет.
-- Настройки серверных таймаутов Profile API пока не подключены к
-  `cmd/profile-api`; фактические значения приведены выше.
 - Веб-интерфейс и чат не реализованы. Идентичность `X-Demo-User` учебная.
 
 ## Приёмка ЛР5–6
 
-Запустить Docker Desktop и тестовую PostgreSQL (`make db-up`), затем:
-
-```sh
-make accept-mvp
-```
+Запустите Docker, задайте пароль в `.env` и выполните команды
+[приёмки с PostgreSQL](docs/runbook.md#3-основной-сценарий-приёмки-через-api).
 
 Команда запускает старые регрессии, реальные PostgreSQL-тесты, HTTP-сценарии,
 RPC, проверку гонок и инциденты. Отсутствие тестовой БД приводит к ошибке.
