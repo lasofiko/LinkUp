@@ -70,14 +70,10 @@ func TestPGProfileFacadeReadsLatestEdit(t *testing.T) {
 	}
 	resp, err := server.Client().Do(req)
 	if err != nil {
-		t.Fatalf("switch mode: %v", err)
+		t.Fatalf("request test mode: %v", err)
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("switch mode: HTTP %d", resp.StatusCode)
-	}
-	_, err = client.GetProfile(ctx, 1)
-	if !errors.Is(err, profileclient.ErrDependency) {
-		t.Fatalf("large response: got %v, want ErrDependency", err)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("test mode route: HTTP %d, want %d", resp.StatusCode, http.StatusNotFound)
 	}
 }

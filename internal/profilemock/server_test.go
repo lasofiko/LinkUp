@@ -9,6 +9,21 @@ import (
 	"time"
 )
 
+func TestProfileHandlerWithSourceDoesNotExposeTestModes(t *testing.T) {
+	handler := NewHandlerWithSource(demoProfileSource{})
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPut, "/__admin/mode/error", nil))
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("switch mode: status = %d, want %d", recorder.Code, http.StatusNotFound)
+	}
+
+	recorder = httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/profiles/1", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("profile: status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+}
+
 func TestProfileModes(t *testing.T) {
 	handler := NewHandler()
 

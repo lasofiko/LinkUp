@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -60,7 +61,16 @@ func TestRankingFallbackKeepsReadinessAndDiscovery(t *testing.T) {
 	a := api{t: t, base: server.URL, client: &http.Client{Timeout: 2 * time.Second}}
 	waitReady(t, a)
 	// Ranking was down before the monitor started, so readiness cannot be stale.
-	a.visible(1, 2, true)
+	var discovery handler.DiscoveryResponse
+	a.call(http.MethodGet, "/v1/me/discovery", 1, "", http.StatusOK, &discovery)
+	if discovery.Fallback == nil || !*discovery.Fallback {
+		t.Fatal("discovery did not report ranking fallback")
+	}
+	if !slices.ContainsFunc(discovery.Items, func(item handler.DiscoveryItem) bool {
+		return item.UserID == 2
+	}) {
+		t.Fatalf("candidate 2 missing from fallback discovery: %+v", discovery.Items)
+	}
 	a.call(http.MethodGet, "/ready", 0, "", 200, nil)
 }
 

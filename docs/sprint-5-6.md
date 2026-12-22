@@ -53,7 +53,8 @@ PostgreSQL возвращает из отложенного триггера п�
 
 ```sh
 make db-up
-make accept-mvp
+PGPASSWORD='<пароль из .env>' make accept-mvp \
+  LINKUP_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/linkup_test?sslmode=disable'
 ```
 
 `accept-mvp` требует настоящую БД `linkup_test`. Можно задать другой тестовый
@@ -93,16 +94,28 @@ GitHub Actions и GitLab CI выполняют gofmt, build, test, vet и `make 
 go test ./internal/matching -run '^$' \
   -bench BenchmarkRecommendProfileReads -benchmem -count=10
 
-LINKUP_TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/linkup_test?sslmode=disable' \
+PGPASSWORD='<пароль из .env>' \
+  LINKUP_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/linkup_test?sslmode=disable' \
   go test ./internal/repository/postgres -run '^$' \
   -bench BenchmarkDiscoveryRepositoryReads -benchmem -count=10
 ```
 
 Первый benchmark моделирует задержку 1 мс у каждого независимого чтения и сравнивает
-последовательное выполнение с конкурентным. PostgreSQL-benchmark создаёт 101 профиль
+последовательное выполнение с конкурентным. На macOS arm64 (Apple M5, Go 1.27.1)
+медиана трёх запусков составила 2,32 мс/операцию последовательно и
+1,16 мс/операцию конкурентно. Это замер с модельной задержкой.
+
+PostgreSQL-бенчмарк создаёт 101 профиль
 с двумя интересами и 98 пар. Подтесты сравнивают последовательный N+1, N+1 с лимитом
 10 параллельных запросов и batch. Для отчёта фиксируются `ns/op`, `B/op`, `allocs/op`
 и число SQL-запросов: у batch один запрос за список профилей с интересами и один за
 исключения пар независимо от числа кандидатов. Замеры выполняются на одном наборе
 данных и с одинаковыми настройками пула; `-race` для корректности запускается отдельно
 от измерения производительности.
+
+В исходном сценарии из [#47](https://github.com/lasofiko/LinkUp/issues/47) при
+101 профиле и `limit=1` было зафиксировано 102 запроса для списка профилей с
+интересами и 98 вызовов чтения пар. Сейчас соответствующие этапы делают по
+одному SQL-запросу. В эти два запроса не входит отдельное чтение профиля
+текущего пользователя. Время после изменений следует измерять на том же
+стенде приведённым выше PostgreSQL-бенчмарком.

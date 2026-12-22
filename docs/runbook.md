@@ -8,7 +8,8 @@
 ## 1. Запуск стенда
 
 ```bash
-cp .env.example .env   # задать свой POSTGRES_PASSWORD
+test -f .env || cp .env.example .env
+# Заполнить POSTGRES_PASSWORD в .env перед запуском.
 make stack-up          # запустить стенд, применить миграции и загрузить демопользователей 1–5
 make fixtures          # дополнительно загрузить фикстуры приёмки 101–106
 make ready             # GET /live -> 200, GET /ready -> 200
@@ -17,7 +18,16 @@ make ready             # GET /live -> 200, GET /ready -> 200
 Образы фиксированы (`golang:1.27.1-alpine`, `alpine:3.21`, `postgres:17.2-alpine`).
 Внутри Compose backend обращается к сервисам по внутренним адресам:
 `postgres:5432`, `http://profile-api:8081`, `ranking:8082`.
-Порты стенда на хосте доступны через `127.0.0.1`.
+Backend доступен на `127.0.0.1:8080`. Порт PostgreSQL доступен только на
+`127.0.0.1:5432` для локальной приёмки. Profile API и ranking доступны внутри
+Compose, а маршрут переключения режимов Profile API доступен только в тестовой
+заглушке.
+
+Compose требует `POSTGRES_PASSWORD` из `.env` или окружения. Для существующего
+volume укажите действующий пароль базы: переменная инициализации PostgreSQL
+задаёт пароль только при первом запуске на пустом volume. Адреса и каталог
+миграций из `.env.example` предназначены для процессов на хосте. В контейнерах
+используются внутренние адреса и путь `/app/migrations`.
 Все процессы запущены через exec-form `ENTRYPOINT`, поэтому `SIGTERM`
 от `docker compose stop` попадает напрямую в приложение.
 
@@ -41,7 +51,18 @@ make ready             # GET /live -> 200, GET /ready -> 200
 
 ## 3. Основной сценарий приёмки через API
 
-После `make fixtures` проверяйте выдачу за пользователя `101`:
+После `make fixtures` проверяйте выдачу за пользователя `101`. Чтобы
+проверить лайк и блокировку на чистой паре из фикстур, выполните по порядку:
+
+```bash
+curl -fsS -H 'X-Demo-User: 101' http://127.0.0.1:8080/v1/me/discovery
+curl -fsS -X PUT -H 'X-Demo-User: 101' http://127.0.0.1:8080/v1/me/likes/103
+curl -fsS -X PUT -H 'X-Demo-User: 101' http://127.0.0.1:8080/v1/me/blocks/103
+```
+
+Все три запроса возвращают HTTP 200. После лайка ответ содержит
+`"liked":true`, а после блокировки — `"blocked":true` и `"liked":true`.
+Исходная выдача ожидается такой:
 
 - подходящий `103` (нет реакций) виден в выдаче `GET /v1/me/discovery`;
 - недоступный `102`, активный match `105` и заблокированный `106` исключаются из выдачи;
@@ -62,7 +83,8 @@ make ready             # GET /live -> 200, GET /ready -> 200
 Автоматическая проверка сценария, который создаёт данные через API:
 
 ```bash
-make accept-mvp
+PGPASSWORD='<пароль из .env>' make accept-mvp \
+  LINKUP_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/linkup_test?sslmode=disable'
 ```
 
 ## 4. Отказ и восстановление PostgreSQL
@@ -82,10 +104,37 @@ make accept-mvp
 5. Восстановите БД: `docker compose start postgres`. После двух подряд
    успешных проверок `GET /ready` снова возвращает `200`, данные на месте.
 
-При `LINKUP_RANKING_FALLBACK=true` отказ `ranking` не закрывает readiness:
-выдача переключается на локальный `MatchCandidates`.
+## 5. Отказ и восстановление ranking
 
-## 5. Пересоздание backend без seed
+На запущенном стенде установите `LINKUP_RANKING_FALLBACK=true` и
+`LINKUP_COMMAND_TIMEOUT=1500ms` в `.env`. Пересоздайте backend и проверьте,
+что оба значения дошли до контейнера:
+
+```bash
+docker compose up -d --wait backend
+docker compose exec -T backend printenv LINKUP_RANKING_FALLBACK LINKUP_COMMAND_TIMEOUT
+make ready
+```
+
+Ожидаемые значения — `true` и `1500ms`. После успешного `make ready`:
+
+```bash
+docker compose stop ranking
+curl -fsS http://127.0.0.1:8080/ready
+curl -fsS -H 'X-Demo-User: 1' http://127.0.0.1:8080/v1/me/discovery
+docker compose up -d --wait ranking
+```
+
+При работающей БД обе команды `curl` возвращают HTTP 200, а выдача
+содержит `"fallback":true`. После восстановления ranking выдача снова использует RPC.
+
+Повторите сценарий с `LINKUP_RANKING_FALLBACK=false` в `.env`. Пересоздайте
+backend теми же командами, убедитесь в готовности и остановите ranking.
+Опросите `curl -si http://127.0.0.1:8080/ready`: после обновления снимка
+readiness ответ станет `503 not_ready`. В конце снова запустите ranking
+командой `docker compose up -d --wait ranking`.
+
+## 6. Пересоздание backend без seed
 
 ```bash
 docker compose stop backend
@@ -96,14 +145,15 @@ docker compose up -d backend   # стартует без migrate и без fixtu
 профиль и версия профиля сохраняются; повторный лайк или отзыв работают
 как продолжение существующего состояния (`TestPersistenceWithoutSeed`).
 
-## 6. Остановка и восстановление стенда
+## 7. Остановка и восстановление стенда
 
 - Порядок остановки backend: `Drain` (новые запросы отклоняются, очередь
-  отменяется) → ожидание активных handlers до 10 с → принудительная
+  отменяется) → ожидание активных handlers в пределах `LINKUP_SHUTDOWN_TIMEOUT` → принудительная
   отмена соединений → ожидание выхода handlers → остановка monitor →
   закрытие клиентов и пула БД.
-- Внешний срок остановки контейнера: `stop_grace_period: 15s` — запас
-  5 с поверх 10 с graceful-окна на завершение cleanup.
+- При стандартном `LINKUP_SHUTDOWN_TIMEOUT=10s` внешний срок остановки
+  контейнера `stop_grace_period: 15s` даёт 5 с на cleanup. При увеличении
+  таймаута backend увеличьте и `stop_grace_period` в Compose.
 - Остановить всё с сохранением данных: `docker compose down`.
 - Полное удаление данных стенда: `docker compose down -v`.
 - Восстановление из резервной копии (пример):

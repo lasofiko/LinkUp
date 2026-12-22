@@ -31,16 +31,22 @@ type Server struct {
 }
 
 func NewHandler() http.Handler {
-	return NewHandlerWithSource(demoProfileSource{})
+	return newHandler(demoProfileSource{}, true)
 }
 
 func NewHandlerWithSource(source ProfileSource) http.Handler {
+	return newHandler(source, false)
+}
+
+func newHandler(source ProfileSource, allowTestModes bool) http.Handler {
 	server := &Server{mode: "ok", source: source}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/profiles/{userID}", server.getProfile)
 	mux.HandleFunc("GET /healthz", server.healthz)
-	mux.HandleFunc("PUT /__admin/mode/{mode}", server.setMode)
+	if allowTestModes {
+		mux.HandleFunc("PUT /__admin/mode/{mode}", server.setMode)
+	}
 	return mux
 }
 

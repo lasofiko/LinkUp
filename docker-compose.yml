@@ -1,15 +1,20 @@
 name: linkup
 
+x-database-env: &database-env
+  DATABASE_URL: postgres://postgres@postgres:5432/linkup?sslmode=disable
+  PGPASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+
 x-backend-env: &backend-env
+  <<: *database-env
   LINKUP_STORE: postgres
-  DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/linkup?sslmode=disable
   MIGRATIONS_DIR: /app/migrations
   LINKUP_ACTIVE_REQUESTS: ${LINKUP_ACTIVE_REQUESTS:-4}
   LINKUP_QUEUED_REQUESTS: ${LINKUP_QUEUED_REQUESTS:-8}
-  LINKUP_SHUTDOWN_TIMEOUT: 10s
-  LINKUP_DB_START_TIMEOUT: 15s
-  LINKUP_READINESS_INTERVAL: 1s
-  LINKUP_READINESS_TTL: 3s
+  LINKUP_COMMAND_TIMEOUT: "${LINKUP_COMMAND_TIMEOUT:-800ms}"
+  LINKUP_SHUTDOWN_TIMEOUT: "${LINKUP_SHUTDOWN_TIMEOUT:-10s}"
+  LINKUP_DB_START_TIMEOUT: "${LINKUP_DB_START_TIMEOUT:-15s}"
+  LINKUP_READINESS_INTERVAL: "${LINKUP_READINESS_INTERVAL:-1s}"
+  LINKUP_READINESS_TTL: "${LINKUP_READINESS_TTL:-3s}"
 
 services:
   postgres:
@@ -17,7 +22,7 @@ services:
     container_name: linkup-postgres
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
       POSTGRES_DB: linkup
     ports:
       - "127.0.0.1:5432:5432"
@@ -37,11 +42,8 @@ services:
       target: profile-api
     image: linkup/profile-api:0.1.0
     environment:
+      <<: *database-env
       PROFILE_API_ADDR: 0.0.0.0:8081
-      # Profile API читает профили из общей БД стенда.
-      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/linkup?sslmode=disable
-    ports:
-      - "127.0.0.1:8081:8081"
     depends_on:
       postgres:
         condition: service_healthy
@@ -62,8 +64,6 @@ services:
     environment:
       RANKING_ADDR: 0.0.0.0:8082
       RANKING_SHUTDOWN_TIMEOUT: 5s
-    ports:
-      - "127.0.0.1:8082:8082"
     healthcheck:
       test: ["CMD", "nc", "-z", "localhost", "8082"]
       interval: 2s
