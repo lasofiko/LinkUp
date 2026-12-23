@@ -36,6 +36,8 @@
   остаётся полем фикстуры и не принимается в JSON PUT.
 - Версия начинается с 1 и увеличивается на 1 при каждом успешном PUT.
   Город обрезается по краям, интересы нормализуются и проверяются на повторы.
+- При редактировании допускается до 100 интересов и до 128 байт на интерес
+  после удаления пробелов по краям и приведения к нижнему регистру.
 
 Пример (PowerShell, backend на `127.0.0.1:8080`, профиль 1 имеет версию 1):
 
@@ -120,7 +122,8 @@ Profile API классифицируются как 404, 502 (`dependency_failur
 Проверка (PowerShell, после настройки тестовой БД):
 
 ```powershell
-$env:LINKUP_TEST_DATABASE_URL = 'postgres://postgres:postgres@127.0.0.1:5432/linkup_test?sslmode=disable'
+$env:PGPASSWORD = '<пароль из .env>'
+$env:LINKUP_TEST_DATABASE_URL = 'postgres://postgres@127.0.0.1:5432/linkup_test?sslmode=disable'
 go test ./internal/repository/postgres -run '^TestPGProfile' -count=1 -v
 go test ./internal/profileclient ./internal/profilemock ./cmd/linkup -count=1
 go vet ./...

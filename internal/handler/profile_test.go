@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -161,5 +162,37 @@ func TestProfileHTTPInternalErrorIsNotLeaked(t *testing.T) {
 	w := requestProfileHTTP(h, http.MethodGet, "/v1/profiles/2", "2", "")
 	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "credentials") {
 		t.Fatalf("status=%d, body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestProfileHTTPValidatesRankingInterestLimits(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		count      int
+		length     int
+		wantStatus int
+	}{
+		{"at limits", domain.MaxProfileInterests, domain.MaxInterestBytes, http.StatusOK},
+		{"too many interests", domain.MaxProfileInterests + 1, 16, http.StatusBadRequest},
+		{"interest too long", 1, domain.MaxInterestBytes + 1, http.StatusBadRequest},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h, store := newProfileHTTPFixture()
+			interests := make([]string, tt.count)
+			for i := range interests {
+				interests[i] = fmt.Sprintf("%03d%s", i, strings.Repeat("x", tt.length-3))
+			}
+			body, err := json.Marshal(UpdateProfileRequest{ExpectedVersion: 1, City: "Moscow", Interests: interests})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := requestProfileHTTP(h, http.MethodPut, "/v1/profiles/2", "2", string(body))
+			if got.Code != tt.wantStatus {
+				t.Fatalf("status=%d, want %d: %s", got.Code, tt.wantStatus, got.Body)
+			}
+			if tt.wantStatus == http.StatusBadRequest && store.updates != 0 {
+				t.Fatal("invalid interests reached the profile store")
+			}
+		})
 	}
 }

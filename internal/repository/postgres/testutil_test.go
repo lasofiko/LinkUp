@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,30 +14,44 @@ import (
 )
 
 // testDB возвращает пул к отдельной тестовой БД, применяет миграции
-// и очищает таблицы. Если БД недоступна (не поднят docker compose),
-// тест пропускается, а не падает. Тесты не используют t.Parallel():
+// и очищает таблицы. При обычном запуске без явного URL недоступную БД
+// можно пропустить. Тесты не используют t.Parallel():
 // они работают с общей тестовой БД и сбрасывают её перед сценарием.
 func testDB(t testing.TB) *sql.DB {
 	t.Helper()
 
-	url := os.Getenv("LINKUP_TEST_DATABASE_URL")
-	if url == "" {
-		url = "postgres://postgres:postgres@localhost:5432/linkup_test?sslmode=disable"
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	db, err := NewDB(ctx, url, DefaultPoolConfig())
-	if err != nil {
-		t.Skipf("test database is not available: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-
+	db := openTestDB(t, ctx, testDatabaseURL())
 	if err := Migrate(ctx, db, "../../../migrations"); err != nil {
 		t.Fatalf("apply migrations: %v", err)
 	}
 	resetTables(t, db)
+	return db
+}
+
+func testDatabaseURL() string {
+	if raw := os.Getenv("LINKUP_TEST_DATABASE_URL"); raw != "" {
+		return raw
+	}
+	return "postgres://postgres@127.0.0.1:5432/linkup_test?sslmode=disable"
+}
+
+func openTestDB(t testing.TB, ctx context.Context, raw string) *sql.DB {
+	t.Helper()
+	cfg, err := pgx.ParseConfig(raw)
+	if err != nil || !strings.HasSuffix(cfg.Database, "_test") {
+		t.Fatal("PostgreSQL tests require a valid URL for a database ending in _test")
+	}
+	db, err := NewDB(ctx, raw, DefaultPoolConfig())
+	if err != nil {
+		if os.Getenv("LINKUP_TEST_DATABASE_URL") != "" || os.Getenv("LINKUP_ACCEPT_MVP") == "1" {
+			t.Fatalf("configured test database is not available: %v", err)
+		}
+		t.Skipf("local test database is not available: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
 
@@ -73,17 +88,10 @@ func createProfile(t testing.TB, db *sql.DB, userID int) {
 // its exact legacy schema without changing the tables used by other tests.
 func isolatedTestDB(t testing.TB) *sql.DB {
 	t.Helper()
-	raw := os.Getenv("LINKUP_TEST_DATABASE_URL")
-	if raw == "" {
-		raw = "postgres://postgres:postgres@localhost:5432/linkup_test?sslmode=disable"
-	}
+	raw := testDatabaseURL()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	admin, err := NewDB(ctx, raw, DefaultPoolConfig())
-	if err != nil {
-		t.Skipf("test database is not available: %v", err)
-	}
-	t.Cleanup(func() { _ = admin.Close() })
+	admin := openTestDB(t, ctx, raw)
 	schema := fmt.Sprintf("upgrade_%d", time.Now().UnixNano())
 	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatal(err)
