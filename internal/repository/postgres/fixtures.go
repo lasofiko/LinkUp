@@ -69,9 +69,21 @@ func SeedFixtures(ctx context.Context, db *sql.DB) error {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO interaction_pairs (first_user_id, second_user_id)
 			VALUES ($1, $2)
-			ON CONFLICT (first_user_id, second_user_id) DO NOTHING`,
+			ON CONFLICT (first_user_id, second_user_id)
+			DO UPDATE SET blocked = FALSE, match_id = NULL, updated_at = now()`,
 			pair.FirstUserID, pair.SecondUserID); err != nil {
 			return fmt.Errorf("fixture pair %v: %w", pair, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM reactions WHERE first_user_id = $1 AND second_user_id = $2`,
+			pair.FirstUserID, pair.SecondUserID); err != nil {
+			return fmt.Errorf("reset fixture reactions %v: %w", pair, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE matches SET is_active = FALSE, updated_at = now()
+			WHERE first_user_id = $1 AND second_user_id = $2 AND is_active`,
+			pair.FirstUserID, pair.SecondUserID); err != nil {
+			return fmt.Errorf("reset fixture match %v: %w", pair, err)
 		}
 	}
 

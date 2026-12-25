@@ -408,6 +408,10 @@ func TestPostgresRuntimeWithAcceptanceFixtures(t *testing.T) {
 	if !fixtureLike.Liked || fixtureLike.LikedBy || fixtureLike.Mutual {
 		t.Fatalf("fixture like: %+v", fixtureLike)
 	}
+	fixtureBlock := a.pair(http.MethodPut, "blocks", postgres.FixtureSuitableID, postgres.FixtureEmptyPairID)
+	if !fixtureBlock.Blocked || !fixtureBlock.Liked || fixtureBlock.Mutual {
+		t.Fatalf("fixture block: %+v", fixtureBlock)
+	}
 	demoLike := a.pair(http.MethodPut, "likes", 1, 2)
 	if !demoLike.Liked || demoLike.LikedBy || demoLike.Mutual {
 		t.Fatalf("demo like: %+v", demoLike)

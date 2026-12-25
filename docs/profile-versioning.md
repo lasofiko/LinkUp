@@ -10,10 +10,9 @@
 
 Существующий `profilemock.NewHandler()` с демонстрационными данными остаётся
 тестовой заглушкой; **в рабочем `cmd/profile-api` используется**
-`profilemock.NewHandlerWithSource(postgres.NewProfileRepository(db))`. Режимы
-`ok`, `missing`, `error`, `slow`, `large` оставлены для управляемых проверок
-HTTP-зависимости. В режиме `ok` профиль поступает из БД, а не из независимой
-копии тестовых данных.
+`profilemock.NewHandlerWithSource(postgres.NewProfileRepository(db))`. Сервис
+читает профили из PostgreSQL. Режимы `ok`, `missing`, `error`, `slow`, `large`
+доступны в тестовой заглушке для управляемых проверок HTTP-зависимости.
 
 При установке лайка backend обращается к Profile API, чтобы сохранить HTTP-
 контракт и проверку режимов отказа, и читает локальный профиль из PostgreSQL
@@ -37,6 +36,8 @@ HTTP-зависимости. В режиме `ok` профиль поступа�
   остаётся полем фикстуры и не принимается в JSON PUT.
 - Версия начинается с 1 и увеличивается на 1 при каждом успешном PUT.
   Город обрезается по краям, интересы нормализуются и проверяются на повторы.
+- При редактировании допускается до 100 интересов и до 128 байт на интерес
+  после удаления пробелов по краям и приведения к нижнему регистру.
 
 Пример (PowerShell, backend на `127.0.0.1:8080`, профиль 1 имеет версию 1):
 
@@ -94,10 +95,11 @@ COMMIT может оставить исход неподтверждённым; 
 
 ## Запуск Profile API с общей БД
 
-1. Запустить PostgreSQL: `docker compose up -d --wait`.
-2. Применить миграции: запустить `cmd/linkup` с `LINKUP_STORE=postgres`
-   и тем же `DATABASE_URL`; backend применяет миграции при старте.
+1. Задать пароль в `.env` и запустить PostgreSQL через `make db-up`.
+2. Применить миграции командой `docker compose run --build --rm --no-deps migrate`.
+   Демопрофили загружаются через `docker compose run --build --rm --no-deps fixtures -demo-only`.
 3. Запустить `cmd/profile-api` с `DATABASE_URL` **той же рабочей базы**.
+   Если URL не содержит пароль, передать его через `PGPASSWORD`.
    `LINKUP_TEST_DATABASE_URL` используется только для тестов.
 4. Для простого локального запуска backend можно выбрать
    `LINKUP_RANKING_ADDR=local` вместо отдельного RPC-процесса.
@@ -110,17 +112,18 @@ COMMIT может оставить исход неподтверждённым; 
 `PROFILE_TIMEOUT` (500ms по умолчанию) относится **к HTTP-клиенту backend**,
 а не к таймауту сервера Profile API.
 
-Режимы меняются через `PUT /__admin/mode/{mode}` без `X-Demo-User`:
+Тестовая заглушка переключает режимы через `PUT /__admin/mode/{mode}`:
 `missing` возвращает 404, `error` — 500, `slow` задерживает ответ на 2s
 с учётом отмены запроса, `large` возвращает тело больше клиентского лимита,
-`ok` читает актуальные данные PostgreSQL. В стандартном backend HTTP-ошибки
+`ok` возвращает профиль из тестовых данных. В backend HTTP-ошибки
 Profile API классифицируются как 404, 502 (`dependency_failure`) или 504
 (`dependency_timeout`); предел тела и строгий JSON проверяются клиентом.
 
 Проверка (PowerShell, после настройки тестовой БД):
 
 ```powershell
-$env:LINKUP_TEST_DATABASE_URL = 'postgres://postgres:postgres@127.0.0.1:5432/linkup_test?sslmode=disable'
+$env:PGPASSWORD = '<пароль из .env>'
+$env:LINKUP_TEST_DATABASE_URL = 'postgres://postgres@127.0.0.1:5432/linkup_test?sslmode=disable'
 go test ./internal/repository/postgres -run '^TestPGProfile' -count=1 -v
 go test ./internal/profileclient ./internal/profilemock ./cmd/linkup -count=1
 go vet ./...

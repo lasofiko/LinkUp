@@ -53,7 +53,7 @@ func (s *ProfileService) UpdateProfile(ctx context.Context, actorID, userID int,
 	}
 
 	city := strings.TrimSpace(input.City)
-	if input.ExpectedVersion < 1 || city == "" || input.Interests == nil {
+	if input.ExpectedVersion < 1 || city == "" || input.Interests == nil || len(input.Interests) > domain.MaxProfileInterests {
 		return domain.Profile{}, domain.ErrInvalidProfileEdit
 	}
 
@@ -65,7 +65,7 @@ func (s *ProfileService) UpdateProfile(ctx context.Context, actorID, userID int,
 			return domain.Profile{}, fmt.Errorf("%w: %w", domain.ErrInvalidProfileEdit, err)
 		}
 		normalized := strings.ToLower(string(interest))
-		if _, exists := seen[normalized]; exists {
+		if _, exists := seen[normalized]; exists || len(normalized) > domain.MaxInterestBytes {
 			return domain.Profile{}, domain.ErrInvalidProfileEdit
 		}
 		seen[normalized] = struct{}{}

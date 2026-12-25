@@ -1,5 +1,5 @@
 COMPOSE := docker compose
-LINKUP_TEST_DATABASE_URL ?= postgres://postgres:postgres@localhost:5432/linkup_test?sslmode=disable
+LINKUP_TEST_DATABASE_URL ?= postgres://postgres@127.0.0.1:5432/linkup_test?sslmode=disable
 
 .PHONY: db-up db-down db-reset-test migrate fixtures migrate-check ready stack-up stack-down run test accept-mvp proto
 
@@ -15,10 +15,11 @@ db-reset-test: ## Полностью пересоздать ТОЛЬКО тес�
 		-c "CREATE DATABASE linkup_test"
 
 stack-up: ## Поднять стенд с миграциями и демопользователями
-	$(COMPOSE) up -d --build --wait postgres profile-api ranking
+	$(COMPOSE) up -d --build --wait postgres profile-api
 	$(COMPOSE) run --build --rm --no-deps migrate
 	$(COMPOSE) run --build --rm --no-deps fixtures -demo-only
 	$(COMPOSE) up -d --build --wait backend
+	$(COMPOSE) up -d --build --wait ranking
 
 migrate: ## Применить миграции отдельной командой
 	$(COMPOSE) run --rm --no-deps migrate

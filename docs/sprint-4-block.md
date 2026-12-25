@@ -47,7 +47,8 @@ PostgreSQL использует тот же чистый переход `interac
 
 ```sh
 make db-up
-LINKUP_TEST_DATABASE_URL='postgres://postgres:postgres@localhost:5432/linkup_test?sslmode=disable' \
+PGPASSWORD='<пароль из .env>' \
+  LINKUP_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/linkup_test?sslmode=disable' \
   go test -race ./internal/repository/postgres -run 'TestPG(Block|ConcurrentLikeVersusBlock)' -count=1 -v
 ```
 

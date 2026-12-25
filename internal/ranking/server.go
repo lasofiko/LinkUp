@@ -5,12 +5,16 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/lasofiko/LinkUp/internal/domain"
 	pb "github.com/lasofiko/LinkUp/internal/ranking/pb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-const MaxCandidates = 100
+const (
+	MaxCandidates   = 100
+	MaxMessageBytes = 64 << 10
+)
 
 type Service struct{ pb.UnimplementedRankingServer }
 
@@ -22,13 +26,13 @@ func (Service) Ping(ctx context.Context, _ *pb.PingRequest) (*pb.PingResponse, e
 }
 
 func checkedSet(values []string) (map[string]struct{}, error) {
-	if len(values) > 100 {
+	if len(values) > domain.MaxProfileInterests {
 		return nil, status.Error(codes.InvalidArgument, "too many interests")
 	}
 	result := make(map[string]struct{}, len(values))
 	for _, value := range values {
 		normalized := strings.ToLower(strings.TrimSpace(value))
-		if normalized == "" || len(normalized) > 128 {
+		if normalized == "" || len(normalized) > domain.MaxInterestBytes {
 			return nil, status.Error(codes.InvalidArgument, "invalid interest")
 		}
 		if _, exists := result[normalized]; exists {
