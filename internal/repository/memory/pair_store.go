@@ -119,4 +119,29 @@ func (s *PairStore) Block(ctx context.Context, pair interaction.Pair) (interacti
 	})
 }
 
+func (s *PairStore) DiscoveryExclusions(ctx context.Context, userID int) (map[int]struct{}, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	excluded := make(map[int]struct{})
+	for pair, state := range s.states {
+		var other int
+		switch {
+		case pair.FirstUserID == userID:
+			other = pair.SecondUserID
+		case pair.SecondUserID == userID:
+			other = pair.FirstUserID
+		default:
+			continue
+		}
+		if state.Blocked || state.HasLike(userID, other) {
+			excluded[other] = struct{}{}
+		}
+	}
+	return excluded, nil
+}
+
 var _ interaction.Store = (*PairStore)(nil)
