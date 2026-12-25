@@ -54,6 +54,7 @@ func (c *cleanupStack) close() error {
 type profilesStore interface {
 	matching.ProfileRepository
 	usecase.ProfileStore
+	usecase.RecommendationProfileSource
 }
 
 // Preserve the HTTP dependency modes, but use the edited local profile as
@@ -129,6 +130,7 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRu
 		return nil, errors.Join(fmt.Errorf("create profile client: %w", err), cleanups.close())
 	}
 	discovery := matching.NewDiscoveryService(profiles)
+	var rank usecase.RecommendationRanker
 	var checkRanking func(context.Context) error
 	if cfg.RankingAddress != "local" {
 		client, err := ranking.NewClient(cfg.RankingAddress)
@@ -136,6 +138,7 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRu
 			return nil, errors.Join(err, cleanups.close())
 		}
 		cleanups.add(client.Close)
+		rank = client.Rank
 		if cfg.RankingFallback {
 			discovery = matching.NewFallbackDiscoveryService(profiles, client.Rank)
 		} else {
@@ -164,6 +167,11 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRu
 	admission.SetMonitor(monitor)
 	business := http.NewServeMux()
 	business.Handle("GET /v1/me/discovery", handler.DiscoveryHandler(usecase.NewPairDiscoveryService(discovery, pairs)))
+	recommendations := usecase.NewRecommendationService(
+		profiles, pairs, rank, cfg.RankingFallback,
+		cfg.RecommendationMode, cfg.RecommendationWorkers,
+	)
+	business.Handle("GET /v1/me/recommendations", handler.RecommendationHandler(recommendations))
 	business.Handle("PUT /v1/me/likes/{targetID}", handler.LikeHandler(usecase.NewReactService(users, reactionProfiles{profileClient, profiles}, pairs)))
 	business.Handle("DELETE /v1/me/likes/{targetID}", handler.UnlikeHandler(usecase.NewUnlikeService(users, pairs)))
 	business.Handle("GET /v1/me/pairs/{targetID}", handler.PairHandler(pairs))
