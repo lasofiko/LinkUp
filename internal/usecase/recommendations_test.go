@@ -20,13 +20,12 @@ type recProfilesFake struct {
 	profiles map[int]domain.Profile
 	order    []int
 
-	delay      time.Duration
-	onGet      func(ctx context.Context, userID int)
-	getErr     map[int]error
-	batchErr   error
-	idsErr     error
-	ignoreLim  bool
-	idsCallSet []int
+	delay     time.Duration
+	onGet     func(ctx context.Context, userID int)
+	getErr    map[int]error
+	batchErr  error
+	idsErr    error
+	ignoreLim bool
 
 	getCalls      int
 	getIDs        []int
