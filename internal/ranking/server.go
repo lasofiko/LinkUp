@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/lasofiko/LinkUp/internal/domain"
+	"github.com/lasofiko/LinkUp/internal/matching"
 	pb "github.com/lasofiko/LinkUp/internal/ranking/pb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -51,11 +52,7 @@ func (Service) Rank(ctx context.Context, req *pb.RankRequest) (*pb.RankResponse,
 	if err != nil {
 		return nil, err
 	}
-	type scored struct {
-		id            int64
-		shared, union int
-	}
-	ranked := make([]scored, 0, len(req.GetCandidates()))
+	ranked := make([]matching.CandidateScore, 0, len(req.GetCandidates()))
 	seen := make(map[int64]struct{}, len(req.GetCandidates()))
 	for _, item := range req.GetCandidates() {
 		if err := ctx.Err(); err != nil {
@@ -72,27 +69,14 @@ func (Service) Rank(ctx context.Context, req *pb.RankRequest) (*pb.RankResponse,
 		if err != nil {
 			return nil, err
 		}
-		shared := 0
-		for interest := range interests {
-			if _, ok := target[interest]; ok {
-				shared++
-			}
-		}
-		ranked = append(ranked, scored{id: item.GetUserId(), shared: shared, union: len(target) + len(interests) - shared})
+		ranked = append(ranked, matching.ScoreCandidate(item.GetUserId(), target, interests))
 	}
 	sort.Slice(ranked, func(i, j int) bool {
-		a, b := ranked[i], ranked[j]
-		if a.shared != b.shared {
-			return a.shared > b.shared
-		}
-		if a.union > 0 && b.union > 0 && a.shared*b.union != b.shared*a.union {
-			return a.shared*b.union > b.shared*a.union
-		}
-		return a.id < b.id
+		return ranked[i].Before(ranked[j])
 	})
 	ids := make([]int64, len(ranked))
 	for i, item := range ranked {
-		ids[i] = item.id
+		ids[i] = item.ID
 	}
 	return &pb.RankResponse{UserIds: ids}, nil
 }

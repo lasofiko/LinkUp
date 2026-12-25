@@ -9,9 +9,8 @@
 
 Like, Unlike, Block и GET пары используют один `PairResponse` и accessor
 `handler.CurrentUserID`. `liked` и `liked_by` относительны к актору.
-`mutual` означает активную взаимность; `match_id` — стабильный строковый
-идентификатор канонической пары `"first:second"` (например, `"1:2"`),
-поскольку PostgreSQL хранит match по составному первичному ключу.
+`mutual` означает активную взаимность. При взаимности `match_id` содержит
+`matches.id` в виде строки для PostgreSQL или ключ `"first:second"` в памяти.
 При отсутствии активной взаимности, включая блокировку, `match_id` равен
 `null`. Историческая запись match в БД сохраняется.
 
@@ -20,15 +19,11 @@ Like, Unlike, Block и GET пары используют один `PairResponse`
 (403 `pair_blocked`). Старые направленные лайки остаются для истории, но
 `IsMutual()` становится false. У блока нет операции отмены.
 
-Контракт `usecase.BlockStore.Block(ctx, pair)` требует атомарно записать
-блокировку и деактивировать match, используя канонический `interaction.Pair`
-и тот же протокол блокировки пары, что `ReactService.React`. Текущий
-memory-store выполняет это одним изменением состояния под одним lock.
-PostgreSQL использует тот же чистый переход `interaction.ApplyBlock` и
-одну транзакцию: захват advisory-lock канонической пары, чтение состояния,
-вставка строки `pair_blocks` (она означает `blocked=true`), деактивация
-`matches.is_active`, COMMIT. При ошибке между INSERT и UPDATE откатятся
-оба изменения; старые строки `likes` не изменяются.
+Оба хранилища применяют `interaction.ApplyBlock` внутри `Update`.
+В памяти команды одной пары используют общую блокировку. В PostgreSQL
+[транзакция пары](sprint-5-pair-protocol.md) ставит `interaction_pairs.blocked`
+и деактивирует `matches.is_active`. При ошибке изменения откатываются вместе.
+Оба направления в `reactions` сохраняются, но каждое можно отозвать.
 
 ## Интеграционные проверки
 

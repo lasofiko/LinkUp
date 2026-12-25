@@ -25,9 +25,6 @@ type Unlikes interface {
 	Unlike(ctx context.Context, actorID, targetID int) (interaction.State, error)
 }
 
-// BlockResponse is kept as a compatibility alias. All pair routes use PairResponse.
-type BlockResponse = PairResponse
-
 type DiscoveryItem struct {
 	UserID    int      `json:"user_id"`
 	City      string   `json:"city"`

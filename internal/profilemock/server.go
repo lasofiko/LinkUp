@@ -50,25 +50,6 @@ func newHandler(source ProfileSource, allowTestModes bool) http.Handler {
 	return mux
 }
 
-type demoProfileSource struct{}
-
-func (demoProfileSource) GetProfile(ctx context.Context, userID int) (domain.Profile, error) {
-	if err := ctx.Err(); err != nil {
-		return domain.Profile{}, err
-	}
-	p, ok := demoProfile(userID)
-	if !ok {
-		return domain.Profile{}, domain.ErrProfileNotFound
-	}
-	interests := make([]domain.Interest, len(p.Interests))
-	for i, interest := range p.Interests {
-		interests[i] = domain.Interest(interest)
-	}
-	return domain.Profile{
-		UserID: p.UserID, City: p.City, Interests: interests, Available: p.Available,
-	}, nil
-}
-
 // healthz отвечает 200, пока источник профилей доступен. Источник без
 // поддержки Ping (демо-режим) считается здоровым по умолчанию.
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {

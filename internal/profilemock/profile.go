@@ -1,5 +1,11 @@
 package profilemock
 
+import (
+	"context"
+
+	"github.com/lasofiko/LinkUp/internal/domain"
+)
+
 type profileResponse struct {
 	UserID    int      `json:"user_id"`
 	City      string   `json:"city"`
@@ -7,41 +13,25 @@ type profileResponse struct {
 	Available bool     `json:"available"`
 }
 
-func demoProfile(userID int) (profileResponse, bool) {
+// demoProfileSource provides the fixed profiles used in HTTP dependency tests.
+type demoProfileSource struct{}
+
+func (demoProfileSource) GetProfile(ctx context.Context, userID int) (domain.Profile, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.Profile{}, err
+	}
+	p := domain.Profile{UserID: userID, City: "Moscow", Available: true, Interests: []domain.Interest{}}
 	switch userID {
 	case 1:
-		return profileResponse{
-			UserID:    1,
-			City:      "Moscow",
-			Interests: []string{"Go", "Music"},
-			Available: true,
-		}, true
-
+		p.Interests = []domain.Interest{"Go", "Music"}
 	case 2:
-		return profileResponse{
-			UserID:    2,
-			City:      "Moscow",
-			Interests: []string{"Go"},
-			Available: true,
-		}, true
-
+		p.Interests = []domain.Interest{"Go"}
 	case 3:
-		return profileResponse{
-			UserID:    3,
-			City:      "Moscow",
-			Interests: []string{},
-			Available: false,
-		}, true
-
+		p.Available = false
 	case 4, 5:
-		return profileResponse{
-			UserID:    userID,
-			City:      "Moscow",
-			Interests: []string{},
-			Available: true,
-		}, true
-
+		// Available profiles without interests in the HTTP fixture.
 	default:
-		return profileResponse{}, false
+		return domain.Profile{}, domain.ErrProfileNotFound
 	}
+	return p, nil
 }

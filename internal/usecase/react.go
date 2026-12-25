@@ -11,13 +11,21 @@ import (
 
 var ErrReactionUnavailable = errors.New("reaction is unavailable")
 
-type ReactService struct {
-	users    EligibilityUserReader
-	profiles EligibilityProfileReader
-	store    interaction.Store
+type UserReader interface {
+	GetByID(ctx context.Context, id int) (domain.User, error)
 }
 
-func NewReactService(users EligibilityUserReader, profiles EligibilityProfileReader, store interaction.Store) *ReactService {
+type ProfileReader interface {
+	GetProfile(ctx context.Context, userID int) (domain.Profile, error)
+}
+
+type ReactService struct {
+	users    UserReader
+	profiles ProfileReader
+	store    interaction.Commander
+}
+
+func NewReactService(users UserReader, profiles ProfileReader, store interaction.Commander) *ReactService {
 	return &ReactService{users: users, profiles: profiles, store: store}
 }
 
@@ -58,32 +66,30 @@ func (s *ReactService) React(ctx context.Context, fromUserID, toUserID int) (int
 		return interaction.ApplyLike(state, user.ID, candidate.ID)
 	}
 
-	if commander, ok := s.store.(interaction.Commander); ok {
-		next, err := commander.Update(ctx, pair, apply)
-		if err != nil {
-			return interaction.State{}, err
-		}
-		return next, nil
-	}
-
-	state, found, err := s.store.Load(ctx, pair)
-	if err != nil {
-		return interaction.State{}, fmt.Errorf("load reaction pair %v: %w", pair, err)
-	}
-	if !found {
-		state = interaction.State{}
-	}
-	next, changed, err := apply(state)
+	next, err := s.store.Update(ctx, pair, apply)
 	if err != nil {
 		return interaction.State{}, err
 	}
-	if changed {
-		if err := ctx.Err(); err != nil {
-			return interaction.State{}, err
-		}
-		if err := s.store.Save(ctx, next); err != nil {
-			return interaction.State{}, fmt.Errorf("save reaction pair %v: %w", pair, err)
-		}
-	}
 	return next, nil
+}
+
+// checkedPair validates participants for commands that do not need a profile.
+func checkedPair(ctx context.Context, users UserReader, actorID, targetID int, invalidID error) (interaction.Pair, error) {
+	if err := ctx.Err(); err != nil {
+		return interaction.Pair{}, err
+	}
+	if actorID <= 0 || targetID <= 0 {
+		return interaction.Pair{}, invalidID
+	}
+	pair, err := interaction.NewPair(actorID, targetID)
+	if err != nil {
+		return interaction.Pair{}, err
+	}
+	if _, err := users.GetByID(ctx, actorID); err != nil {
+		return interaction.Pair{}, fmt.Errorf("get actor: %w", err)
+	}
+	if _, err := users.GetByID(ctx, targetID); err != nil {
+		return interaction.Pair{}, fmt.Errorf("get target: %w", err)
+	}
+	return pair, nil
 }

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -459,4 +460,23 @@ func TestPGMatchReactivationKeepsID(t *testing.T) {
 	if active, found, err := f.store.MatchStatus(ctx, f.pair); err != nil || !found || !active {
 		t.Fatalf("match must be active again: active=%v found=%v err=%v", active, found, err)
 	}
+}
+
+// MatchStatus читает состояние сохранённого match пары: существует ли он
+// и активен ли. Нужен для проверки транзакционной связки «реакция + match»
+// в тестах.
+func (s *PairStore) MatchStatus(ctx context.Context, pair interaction.Pair) (active bool, found bool, err error) {
+	err = s.db.QueryRowContext(ctx, `
+		SELECT m.is_active
+		FROM interaction_pairs p
+		JOIN matches m ON m.id = p.match_id
+		WHERE p.first_user_id = $1 AND p.second_user_id = $2`,
+		int64(pair.FirstUserID), int64(pair.SecondUserID)).Scan(&active)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, mapError(fmt.Errorf("match status %v: %w", pair, err))
+	}
+	return active, true, nil
 }

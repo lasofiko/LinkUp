@@ -11,8 +11,7 @@ func TestFilterRestrictedCandidates(t *testing.T) {
 	tests := []struct {
 		name       string
 		candidates []domain.Profile
-		likedIDs   []int
-		matchedIDs []int
+		excluded   map[int]struct{}
 		wantIDs    []int
 	}{
 		{
@@ -41,16 +40,8 @@ func TestFilterRestrictedCandidates(t *testing.T) {
 			candidates: []domain.Profile{
 				{UserID: 2, Available: true},
 			},
-			likedIDs: []int{2},
+			excluded: map[int]struct{}{2: {}},
 			wantIDs:  []int{},
-		},
-		{
-			name: "matched candidate is excluded",
-			candidates: []domain.Profile{
-				{UserID: 2, Available: true},
-			},
-			matchedIDs: []int{2},
-			wantIDs:    []int{},
 		},
 		{
 			name: "all candidates are excluded",
@@ -60,9 +51,8 @@ func TestFilterRestrictedCandidates(t *testing.T) {
 				{UserID: 3, Available: true},
 				{UserID: 4, Available: true},
 			},
-			likedIDs:   []int{3},
-			matchedIDs: []int{4},
-			wantIDs:    []int{},
+			excluded: map[int]struct{}{3: {}, 4: {}},
+			wantIDs:  []int{},
 		},
 		{
 			name:    "empty input",
@@ -75,7 +65,7 @@ func TestFilterRestrictedCandidates(t *testing.T) {
 				{UserID: 3, Available: true},
 				{UserID: 2, Available: true},
 			},
-			likedIDs: []int{3},
+			excluded: map[int]struct{}{3: {}},
 			wantIDs:  []int{5, 2},
 		},
 	}
@@ -85,8 +75,7 @@ func TestFilterRestrictedCandidates(t *testing.T) {
 			got := FilterRestrictedCandidates(
 				1,
 				tt.candidates,
-				tt.likedIDs,
-				tt.matchedIDs,
+				tt.excluded,
 			)
 
 			if got == nil {
@@ -118,26 +107,14 @@ func TestFilterRestrictedCandidatesDoesNotMutateInput(t *testing.T) {
 		{UserID: 3, Available: true, Interests: []domain.Interest{"Art"}},
 	}
 
-	likedIDs := []int{3, 8}
-	matchedIDs := []int{9, 7}
-
-	got := FilterRestrictedCandidates(
-		1,
-		candidates,
-		likedIDs,
-		matchedIDs,
-	)
+	excluded := map[int]struct{}{3: {}, 8: {}, 9: {}, 7: {}}
+	got := FilterRestrictedCandidates(1, candidates, excluded)
 
 	if !reflect.DeepEqual(candidates, wantCandidates) {
 		t.Fatal("candidates changed during filtering")
 	}
-
-	if !reflect.DeepEqual(likedIDs, []int{3, 8}) {
-		t.Fatal("liked IDs changed during filtering")
-	}
-
-	if !reflect.DeepEqual(matchedIDs, []int{9, 7}) {
-		t.Fatal("matched IDs changed during filtering")
+	if !reflect.DeepEqual(excluded, map[int]struct{}{3: {}, 8: {}, 9: {}, 7: {}}) {
+		t.Fatal("exclusions changed during filtering")
 	}
 
 	if len(got) != 1 || got[0].UserID != 2 {

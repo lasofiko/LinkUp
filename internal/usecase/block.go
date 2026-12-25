@@ -17,31 +17,16 @@ type BlockStore interface {
 }
 
 type BlockService struct {
-	users EligibilityUserReader
+	users UserReader
 	store BlockStore
 }
 
-func NewBlockService(users EligibilityUserReader, store BlockStore) *BlockService {
+func NewBlockService(users UserReader, store BlockStore) *BlockService {
 	return &BlockService{users: users, store: store}
 }
 
 func (s *BlockService) Block(ctx context.Context, actorID, targetID int) (interaction.State, error) {
-	if err := ctx.Err(); err != nil {
-		return interaction.State{}, err
-	}
-	if actorID <= 0 || targetID <= 0 {
-		return interaction.State{}, ErrInvalidBlockID
-	}
-	if actorID == targetID {
-		return interaction.State{}, interaction.ErrSameUser
-	}
-	if _, err := s.users.GetByID(ctx, actorID); err != nil {
-		return interaction.State{}, fmt.Errorf("get actor: %w", err)
-	}
-	if _, err := s.users.GetByID(ctx, targetID); err != nil {
-		return interaction.State{}, fmt.Errorf("get target: %w", err)
-	}
-	pair, err := interaction.NewPair(actorID, targetID)
+	pair, err := checkedPair(ctx, s.users, actorID, targetID, ErrInvalidBlockID)
 	if err != nil {
 		return interaction.State{}, err
 	}

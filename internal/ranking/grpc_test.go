@@ -98,6 +98,32 @@ func TestRealGRPCRankingJaccardAndPing(t *testing.T) {
 	}
 }
 
+// Exercise the RPC service without the client's local pre-sort.
+func TestRankSharedCountJaccardAndID(t *testing.T) {
+	svc := ranking.Service{}
+	req := &pb.RankRequest{
+		TargetInterests: []string{"Go", "Music"},
+		Candidates: []*pb.Candidate{
+			{UserId: 2, Interests: []string{"go", "chess"}},
+			{UserId: 4, Interests: []string{"music"}},
+			{UserId: 3, Interests: []string{" Go "}},
+			{UserId: 5, Interests: []string{"go", "music", "chess"}},
+		},
+	}
+	resp, err := svc.Rank(context.Background(), req)
+	if err != nil || !slices.Equal(resp.GetUserIds(), []int64{5, 3, 4, 2}) {
+		t.Fatalf("order=%v, err=%v", resp.GetUserIds(), err)
+	}
+
+	// Empty sets have no shared interests, so only ID determines the order.
+	req.TargetInterests = nil
+	req.Candidates[1].Interests = nil
+	resp, err = svc.Rank(context.Background(), req)
+	if err != nil || !slices.Equal(resp.GetUserIds(), []int64{2, 3, 4, 5}) {
+		t.Fatalf("zero overlap order=%v, err=%v", resp.GetUserIds(), err)
+	}
+}
+
 type countingServer struct {
 	ranking.Service
 	calls atomic.Int32

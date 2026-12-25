@@ -71,37 +71,3 @@ func TestUserRepositoryDuplicateUser(t *testing.T) {
 		)
 	}
 }
-func TestUserRepositoryGetAll(t *testing.T) {
-	repo := NewUserRepository()
-
-	user1 := domain.User{
-		ID:   1,
-		Name: "Sofa",
-	}
-
-	user2 := domain.User{
-		ID:   2,
-		Name: "Arisha",
-	}
-
-	if err := repo.Create(user1); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if err := repo.Create(user2); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	users, err := repo.GetAll()
-
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if len(users) != 2 {
-		t.Errorf(
-			"expected 2 users, got %d",
-			len(users),
-		)
-	}
-}

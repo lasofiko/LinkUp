@@ -72,11 +72,11 @@ RPC и Profile API запускаются внутри теста на реал�
 - Для сбоя БД: `503 not_ready`, readiness `503` и запись лога с тем же request ID.
 - `TestRPCShutdown`: реальный активный RPC, успешное завершение в срок и принудительная отмена по истечении grace period.
 - `TestAdmissionQueueCancellation`: N=1, Q=1, третий запрос `overloaded`, отмена второго, приём следующего.
-- `TestRuntimeHTTPDependencyModes` и старые тесты всех спринтов.
+- `TestRuntimeHTTPDependencyModes` и проверки консольного демо, HTTP-контрактов и обновления схемы.
 
 GitHub Actions и GitLab CI выполняют gofmt, build, test, vet и `make accept-mvp`
 (race). В обязательных PostgreSQL-проверках недоступная БД — ошибка, а не skip.
-Обычный `go test ./...` без явного URL по-прежнему удобен для старых unit-тестов.
+Без явного URL команда `go test ./...` может пропустить проверки PostgreSQL.
 
 ## Конкурентность и замер discovery
 

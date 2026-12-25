@@ -9,9 +9,7 @@ import (
 	"github.com/lasofiko/LinkUp/internal/interaction"
 )
 
-var ErrStateWithoutPair = errors.New("state has no pair")
-
-// PairStore — PostgreSQL-реализация interaction.Store и interaction.Commander.
+// PairStore — PostgreSQL-реализация interaction.Store.
 //
 // Протокол пары: каждая команда над парой (лайк, отзыв лайка, блокировка)
 // выполняется в одной транзакции:
@@ -24,7 +22,7 @@ var ErrStateWithoutPair = errors.New("state has no pair")
 //  5. Commit.
 //
 // Блокировка строки снимается при COMMIT/ROLLBACK. Транзакция захватывает
-// ровно одну строку пары, поэтому deadlock исключён по построению.
+// одну каноническую строку пары в обоих направлениях.
 // Ошибки запросов классифицируются через mapError, ошибки COMMIT — через mapCommitError.
 type PairStore struct {
 	db *sql.DB
@@ -34,10 +32,7 @@ func NewPairStore(db *sql.DB) *PairStore {
 	return &PairStore{db: db}
 }
 
-var (
-	_ interaction.Store     = (*PairStore)(nil)
-	_ interaction.Commander = (*PairStore)(nil)
-)
+var _ interaction.Store = (*PairStore)(nil)
 
 // querier покрывает и пул, и транзакцию, чтобы чтение состояния пары
 // работало одинаково внутри и вне транзакции.
@@ -118,19 +113,6 @@ func loadState(ctx context.Context, q querier, pair interaction.Pair) (interacti
 	return state, true, nil
 }
 
-// Save сохраняет полное состояние пары одной транзакцией по протоколу пары.
-// Частичная запись при ошибке невозможна: изменения применяются как diff
-// внутри транзакции и откатываются целиком.
-func (s *PairStore) Save(ctx context.Context, state interaction.State) error {
-	if state.Pair == (interaction.Pair{}) {
-		return ErrStateWithoutPair
-	}
-	return s.withPairTx(ctx, state.Pair, func(tx *sql.Tx, prev interaction.State) error {
-		_, err := persistState(ctx, tx, prev, state)
-		return err
-	})
-}
-
 // Update — атомарное read-modify-write состояния пары (interaction.Commander):
 // протокол пары, apply над актуальным состоянием, запись diff — всё в одной
 // транзакции. Ошибка apply или записи откатывает транзакцию полностью.
@@ -167,32 +149,8 @@ func (s *PairStore) Update(
 // match — контракт usecase.BlockStore. Повтор — no-op.
 func (s *PairStore) Block(ctx context.Context, pair interaction.Pair) (interaction.State, error) {
 	return s.Update(ctx, pair, func(state interaction.State) (interaction.State, bool, error) {
-		if state.Blocked {
-			return state, false, nil
-		}
-		state.Pair = pair
-		state.Blocked = true
-		return state, true, nil
+		return interaction.ApplyBlock(state, pair)
 	})
-}
-
-// MatchStatus читает состояние сохранённого match пары: существует ли он
-// и активен ли. Нужен для проверки транзакционной связки «реакция + match»
-// в тестах.
-func (s *PairStore) MatchStatus(ctx context.Context, pair interaction.Pair) (active bool, found bool, err error) {
-	err = s.db.QueryRowContext(ctx, `
-		SELECT m.is_active
-		FROM interaction_pairs p
-		JOIN matches m ON m.id = p.match_id
-		WHERE p.first_user_id = $1 AND p.second_user_id = $2`,
-		int64(pair.FirstUserID), int64(pair.SecondUserID)).Scan(&active)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, false, nil
-	}
-	if err != nil {
-		return false, false, mapError(fmt.Errorf("match status %v: %w", pair, err))
-	}
-	return active, true, nil
 }
 
 // withPairTx выполняет fn по протоколу пары: создание строки, FOR UPDATE,

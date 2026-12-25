@@ -6,15 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
 // Migrate применяет SQL-миграции из каталога в алфавитном порядке имён файлов.
 // Применённые файлы фиксируются в schema_migrations, поэтому повторный запуск
-// — no-op. Пустые файлы-заглушки пропускаются и НЕ фиксируются: когда команда
-// наполнит их содержимым, они применятся при следующем запуске.
-// Каждая миграция выполняется в отдельной транзакции.
+// — no-op. Пустые файлы пропускаются. Каждая миграция выполняется в отдельной транзакции.
 func Migrate(ctx context.Context, db *sql.DB, dir string) error {
 	if _, err := db.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -29,15 +26,12 @@ func Migrate(ctx context.Context, db *sql.DB, dir string) error {
 		return fmt.Errorf("read migrations dir %s: %w", dir, err)
 	}
 
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
-			names = append(names, e.Name())
+	// os.ReadDir returns entries sorted by filename.
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".sql") {
+			continue
 		}
-	}
-	sort.Strings(names)
-
-	for _, name := range names {
 		var applied bool
 		if err := db.QueryRowContext(ctx,
 			"SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE filename = $1)", name,

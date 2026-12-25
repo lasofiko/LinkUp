@@ -41,13 +41,3 @@ func (r *UserRepository) GetByID(_ context.Context, id int) (domain.User, error)
 
 	return user, nil
 }
-
-func (r *UserRepository) GetAll() ([]domain.User, error) {
-	users := make([]domain.User, 0, len(r.users))
-
-	for _, user := range r.users {
-		users = append(users, user)
-	}
-
-	return users, nil
-}

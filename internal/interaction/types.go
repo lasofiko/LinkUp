@@ -91,11 +91,10 @@ func ValidateUpdate(pair Pair, previous, next State) error {
 	return nil
 }
 
-// Store is the dependency used by the reaction command (contract C).
-// Save receives a fully formed state and must not partially mutate storage on error.
+// Store is shared by pair reads and atomic commands.
 type Store interface {
 	Reader
-	Save(ctx context.Context, state State) error
+	Commander
 }
 
 // Commander is the transactional command dependency: Update performs an

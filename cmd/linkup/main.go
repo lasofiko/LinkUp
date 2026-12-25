@@ -40,11 +40,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err := app.close(); err != nil {
-			logger.Warn("cleanup completed with errors", slog.Any("error", err))
-		}
-	}()
 
 	server := &http.Server{
 		Addr:              cfg.LinkUp.Address,
@@ -68,14 +63,8 @@ func run() error {
 	)
 
 	select {
-	case err := <-serverErrors:
-		if err := app.close(); err != nil {
-			return errors.Join(fmt.Errorf("linkup server: %w", err), err)
-		}
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return fmt.Errorf("linkup server: %w", err)
+	case serverErr := <-serverErrors:
+		return serverExitError(serverErr, app.close())
 
 	case <-ctx.Done():
 		stop()
@@ -92,6 +81,13 @@ func run() error {
 		logger.Info("LinkUp stopped")
 		return nil
 	}
+}
+
+func serverExitError(serverErr, closeErr error) error {
+	if errors.Is(serverErr, http.ErrServerClosed) {
+		return closeErr
+	}
+	return errors.Join(fmt.Errorf("linkup server: %w", serverErr), closeErr)
 }
 
 // shutdown выполняет упорядоченную остановку:
@@ -136,10 +132,9 @@ var demoUsers = demodata.Users
 var demoProfiles = demodata.Profiles
 
 // pairCommands — полный набор операций хранилища пар, нужный серверу:
-// чтение/запись состояния, атомарный Update и команда блокировки.
+// чтение состояния, атомарный Update и команда блокировки.
 // Его реализуют и memory.PairStore, и postgres.PairStore.
 type pairCommands interface {
 	interaction.Store
-	interaction.Commander
 	usecase.BlockStore
 }

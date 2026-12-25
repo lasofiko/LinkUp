@@ -13,16 +13,11 @@ import (
 
 type pairStoreFixture map[interaction.Pair]interaction.State
 
-var _ interaction.Store = pairStoreFixture{}
+var _ interaction.Reader = pairStoreFixture{}
 
 func (s pairStoreFixture) Load(_ context.Context, pair interaction.Pair) (interaction.State, bool, error) {
 	state, found := s[pair]
 	return state, found, nil
-}
-
-func (s pairStoreFixture) Save(_ context.Context, state interaction.State) error {
-	s[state.Pair] = state
-	return nil
 }
 
 func TestPairDiscoveryReadsSavedChanges(t *testing.T) {
@@ -32,7 +27,7 @@ func TestPairDiscoveryReadsSavedChanges(t *testing.T) {
 		{UserID: 3, City: "Moscow", Available: false, Interests: []domain.Interest{"Go"}},
 		{UserID: 4, City: "Other", Available: true, Interests: []domain.Interest{"Go"}},
 	})
-	store := pairStoreFixture{}
+	store := memory.NewPairStore()
 	service := NewPairDiscoveryService(matching.NewDiscoveryService(profiles), store)
 	check := func(userID, want int) {
 		t.Helper()
@@ -51,18 +46,11 @@ func TestPairDiscoveryReadsSavedChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, command := range [][2]int{{1, 2}, {2, 1}, {1, 2}, {2, 1}} {
-		state, _, err := store.Load(context.Background(), pair)
+		next, err := store.Update(context.Background(), pair, func(state interaction.State) (interaction.State, bool, error) {
+			return interaction.ApplyLike(state, command[0], command[1])
+		})
 		if err != nil {
 			t.Fatal(err)
-		}
-		next, changed, err := interaction.ApplyLike(state, command[0], command[1])
-		if err != nil {
-			t.Fatal(err)
-		}
-		if changed {
-			if err := store.Save(context.Background(), next); err != nil {
-				t.Fatal(err)
-			}
 		}
 		check(1, 0)
 		if next.IsMutual() {
@@ -243,6 +231,7 @@ func TestPairDiscoveryFiltersCandidatesBeforeRanking(t *testing.T) {
 
 type batchPairReader struct {
 	excluded       map[int]struct{}
+	err            error
 	exclusionCalls int
 	loadCalls      int
 }
@@ -254,7 +243,7 @@ func (r *batchPairReader) Load(context.Context, interaction.Pair) (interaction.S
 
 func (r *batchPairReader) DiscoveryExclusions(context.Context, int) (map[int]struct{}, error) {
 	r.exclusionCalls++
-	return r.excluded, nil
+	return r.excluded, r.err
 }
 
 func TestPairCandidatesUsesBatchExclusions(t *testing.T) {
@@ -273,5 +262,14 @@ func TestPairCandidatesUsesBatchExclusions(t *testing.T) {
 	}
 	if len(got) != 99 {
 		t.Fatalf("got %d candidates, want 99 after self and excluded candidate filtering", len(got))
+	}
+}
+
+func TestPairCandidatesBatchFailureStopsDiscovery(t *testing.T) {
+	failure := errors.New("cannot read pair restrictions")
+	reader := &batchPairReader{err: failure}
+	got, err := FilterPairCandidates(context.Background(), 1, []domain.Profile{{UserID: 2, Available: true}}, reader)
+	if !errors.Is(err, failure) || got != nil || reader.loadCalls != 0 {
+		t.Fatalf("batch failure: got %+v, err=%v, individual reads=%d", got, err, reader.loadCalls)
 	}
 }

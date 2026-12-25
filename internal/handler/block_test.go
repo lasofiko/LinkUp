@@ -14,7 +14,7 @@ import (
 
 func TestBlockHTTP(t *testing.T) {
 	f := newHTTPReactFixture()
-	blocks := usecase.NewBlockService(f, &httpBlockStore{f: f})
+	blocks := usecase.NewBlockService(f, f)
 	mux := http.NewServeMux()
 	mux.Handle("PUT /v1/me/blocks/{targetID}", BlockHandler(blocks))
 	mux.Handle("PUT /v1/me/likes/{targetID}", LikeHandler(usecase.NewReactService(f, f, f)))
@@ -44,8 +44,8 @@ func TestBlockHTTP(t *testing.T) {
 			t.Fatalf("%s: got %d, want %d: %s", tt.path, w.Code, tt.status, w.Body.String())
 		}
 		if w.Code == 200 {
-			var got BlockResponse
-			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got != (BlockResponse{TargetID: 2, Blocked: true}) {
+			var got PairResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got != (PairResponse{TargetID: 2, Blocked: true}) {
 				t.Fatalf("response: %+v, %v", got, err)
 			}
 		}
@@ -74,7 +74,7 @@ func TestBlockHTTPPreservesMutualLikesAndReturnsCommonDTO(t *testing.T) {
 	f := newHTTPReactFixture()
 	mux := http.NewServeMux()
 	mux.Handle("PUT /v1/me/likes/{targetID}", LikeHandler(usecase.NewReactService(f, f, f)))
-	mux.Handle("PUT /v1/me/blocks/{targetID}", BlockHandler(usecase.NewBlockService(f, &httpBlockStore{f: f})))
+	mux.Handle("PUT /v1/me/blocks/{targetID}", BlockHandler(usecase.NewBlockService(f, f)))
 	mux.Handle("GET /v1/me/pairs/{targetID}", PairHandler(f))
 	h := IdentityMiddleware(mux)
 	for _, command := range []struct{ path, user string }{
@@ -113,20 +113,8 @@ func TestBlockHTTPPreservesMutualLikesAndReturnsCommonDTO(t *testing.T) {
 	}
 }
 
-// This test adapter applies the same state transition as the shared memory
-// store, while retaining the existing HTTP fixture's save counter.
-type httpBlockStore struct{ f *httpReactFixture }
-
-func (s *httpBlockStore) Block(_ context.Context, pair interaction.Pair) (interaction.State, error) {
-	state, ok := s.f.states[pair]
-	if !ok {
-		state.Pair = pair
-	}
-	if !state.Blocked {
-		state.Blocked = true
-		if err := s.f.Save(context.Background(), state); err != nil {
-			return interaction.State{}, err
-		}
-	}
-	return state, nil
+func (f *httpReactFixture) Block(ctx context.Context, pair interaction.Pair) (interaction.State, error) {
+	return f.Update(ctx, pair, func(state interaction.State) (interaction.State, bool, error) {
+		return interaction.ApplyBlock(state, pair)
+	})
 }

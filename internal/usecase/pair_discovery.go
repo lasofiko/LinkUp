@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/lasofiko/LinkUp/internal/domain"
 	"github.com/lasofiko/LinkUp/internal/interaction"
@@ -47,13 +48,7 @@ func FilterPairCandidates(ctx context.Context, userID int, candidates []domain.P
 		if err != nil {
 			return nil, fmt.Errorf("load discovery exclusions: %w", err)
 		}
-		result := make([]domain.Profile, 0, len(candidates))
-		for _, candidate := range candidates {
-			if _, skip := excluded[candidate.UserID]; !skip {
-				result = append(result, candidate)
-			}
-		}
-		return matching.FilterRestrictedCandidates(userID, result, nil, nil), nil
+		return matching.FilterRestrictedCandidates(userID, candidates, excluded), nil
 	}
 
 	result := make([]domain.Profile, 0, len(candidates))
@@ -76,11 +71,12 @@ func FilterPairCandidates(ctx context.Context, userID int, candidates []domain.P
 			if state.Pair != pair {
 				return nil, fmt.Errorf("load discovery pair %v: %w", pair, interaction.ErrStatePair)
 			}
-			if state.Blocked || state.HasLike(userID, candidate.UserID) || state.IsMutual() {
+			if state.Blocked || state.HasLike(userID, candidate.UserID) {
 				continue
 			}
 		}
+		candidate.Interests = slices.Clone(candidate.Interests)
 		result = append(result, candidate)
 	}
-	return matching.FilterRestrictedCandidates(userID, result, nil, nil), nil
+	return result, nil
 }

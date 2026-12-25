@@ -143,7 +143,7 @@ func filterPairsParallel(ctx context.Context, userID int, candidates []domain.Pr
 				if state.Pair != pair {
 					return interaction.ErrStatePair
 				}
-				if state.Blocked || state.HasLike(userID, candidate.UserID) || state.IsMutual() {
+				if state.Blocked || state.HasLike(userID, candidate.UserID) {
 					return nil
 				}
 			}
@@ -160,7 +160,7 @@ func filterPairsParallel(ctx context.Context, userID int, candidates []domain.Pr
 			result = append(result, candidate)
 		}
 	}
-	return matching.FilterRestrictedCandidates(userID, result, nil, nil), nil
+	return matching.FilterRestrictedCandidates(userID, result, nil), nil
 }
 
 func BenchmarkDiscoveryRepositoryReads(b *testing.B) {

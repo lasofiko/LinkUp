@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // ErrSchemaMissing — PostgreSQL доступен (Ping успешен), но схема ещё
@@ -30,7 +31,7 @@ func CheckSchema(ctx context.Context, db *sql.DB) error {
 		FROM information_schema.tables
 		WHERE table_schema = current_schema()
 		  AND table_name = ANY($1::text[])`
-	rows, err := db.QueryContext(ctx, query, "{"+joinCSV(coreTables)+"}")
+	rows, err := db.QueryContext(ctx, query, "{"+strings.Join(coreTables, ",")+"}")
 	if err != nil {
 		return mapError(fmt.Errorf("check schema tables: %w", err))
 	}
@@ -53,15 +54,4 @@ func CheckSchema(ctx context.Context, db *sql.DB) error {
 		}
 	}
 	return nil
-}
-
-func joinCSV(names []string) string {
-	out := make([]byte, 0, len(names)*20)
-	for i, name := range names {
-		if i > 0 {
-			out = append(out, ',')
-		}
-		out = append(out, name...)
-	}
-	return string(out)
 }

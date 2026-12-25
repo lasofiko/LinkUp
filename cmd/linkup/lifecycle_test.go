@@ -14,12 +14,25 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lasofiko/LinkUp/internal/repository/postgres"
-
 	"github.com/lasofiko/LinkUp/internal/handler"
 	"github.com/lasofiko/LinkUp/internal/profilemock"
 	"github.com/lasofiko/LinkUp/internal/ranking"
+	"github.com/lasofiko/LinkUp/internal/ranking/testutil"
+	"github.com/lasofiko/LinkUp/internal/repository/postgres"
 )
+
+func TestServerExitPreservesBothErrors(t *testing.T) {
+	serveErr, closeErr := errors.New("listen failed"), errors.New("close failed")
+	if err := serverExitError(serveErr, closeErr); !errors.Is(err, serveErr) || !errors.Is(err, closeErr) {
+		t.Fatalf("lost server or cleanup error: %v", err)
+	}
+	if err := serverExitError(http.ErrServerClosed, nil); err != nil {
+		t.Fatalf("normal shutdown: %v", err)
+	}
+	if err := serverExitError(http.ErrServerClosed, closeErr); !errors.Is(err, closeErr) {
+		t.Fatalf("lost cleanup error: %v", err)
+	}
+}
 
 func TestCleanupStackLIFOAndErrorJoin(t *testing.T) {
 	var order []string
@@ -89,9 +102,9 @@ func mustRequest(t *testing.T, method, url, user string) *http.Request {
 func TestShutdownOrderHandlersThenMonitorThenClose(t *testing.T) {
 	profile := httptest.NewServer(profilemock.NewHandler())
 	defer profile.Close()
-	rank := &heldRanking{entered: make(chan struct{}), release: make(chan struct{})}
+	rank := testutil.NewHeldRanking()
 	rpcServer := startRPC(t, "127.0.0.1:0", rank)
-	defer func() { close(rank.release) }()
+	defer rank.Unblock()
 
 	cfg := testConfig(t)
 	cfg.ProfileBaseURL = profile.URL
@@ -128,7 +141,7 @@ func TestShutdownOrderHandlersThenMonitorThenClose(t *testing.T) {
 		}
 		close(handlerDone)
 	}()
-	<-rank.entered
+	waitChannel(t, rank.Accepted, "active ranking RPC")
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- shutdown(server.Config, app, nil, 50*time.Millisecond) }()

@@ -82,18 +82,10 @@ func (p reactionProfiles) GetProfile(ctx context.Context, userID int) (domain.Pr
 // отвечают 503 not_ready.
 func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRuntime, error) {
 	var cleanups cleanupStack
-	memoryUsers := memory.NewUserRepository()
-	for _, user := range demoUsers {
-		if err := memoryUsers.Create(user); err != nil {
-			return nil, fmt.Errorf("seed demo user: %w", err)
-		}
-	}
-	var users usecase.EligibilityUserReader = memoryUsers
-
-	var profiles profilesStore = memory.NewProfiles(demoProfiles)
-	var pairs pairCommands = memory.NewPairStore()
+	var users usecase.UserReader
+	var profiles profilesStore
+	var pairs pairCommands
 	var probeDB func(context.Context) error
-	var monitor *handler.ReadinessMonitor
 	if cfg.Store.Backend == "postgres" {
 		db, err := postgres.OpenDB(cfg.Store.DatabaseURL, postgres.PoolConfig{
 			MaxOpenConns:    cfg.Store.MaxOpenConns,
@@ -120,6 +112,16 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRu
 			}
 			return postgres.CheckSchema(ctx, db)
 		}
+	} else {
+		memoryUsers := memory.NewUserRepository()
+		for _, user := range demoUsers {
+			if err := memoryUsers.Create(user); err != nil {
+				return nil, fmt.Errorf("seed demo user: %w", err)
+			}
+		}
+		users = memoryUsers
+		profiles = memory.NewProfiles(demoProfiles)
+		pairs = memory.NewPairStore()
 	}
 
 	profileClient, err := profileclient.NewClient(cfg.ProfileBaseURL, &http.Client{Timeout: cfg.ProfileTimeout}, cfg.ProfileMaxBody)
@@ -154,7 +156,7 @@ func newApp(ctx context.Context, cfg config.Config, logger *slog.Logger) (*appRu
 		}
 		return nil
 	}
-	monitor = handler.NewReadinessMonitor(cfg.ReadinessInterval, cfg.ReadinessTTL, 2, probe)
+	monitor := handler.NewReadinessMonitor(cfg.ReadinessInterval, cfg.ReadinessTTL, 2, probe)
 	monitor.Start(ctx)
 	cleanups.add(monitor.Stop)
 

@@ -8,6 +8,35 @@ import (
 	"github.com/lasofiko/LinkUp/internal/domain"
 )
 
+// CandidateScore defines one ordering for local discovery and gRPC ranking.
+type CandidateScore struct {
+	ID     int64
+	Shared int
+	union  int
+}
+
+// ScoreCandidate compares two sets of normalized, unique interests.
+func ScoreCandidate(id int64, target, interests map[string]struct{}) CandidateScore {
+	shared := 0
+	for interest := range interests {
+		if _, ok := target[interest]; ok {
+			shared++
+		}
+	}
+	return CandidateScore{ID: id, Shared: shared, union: len(target) + len(interests) - shared}
+}
+
+func (a CandidateScore) Before(b CandidateScore) bool {
+	if a.Shared != b.Shared {
+		return a.Shared > b.Shared
+	}
+	// Compare Jaccard fractions without rounding. Empty sets tie on zero overlap.
+	if left, right := a.Shared*b.union, b.Shared*a.union; left != right {
+		return left > right
+	}
+	return a.ID < b.ID
+}
+
 func MatchCandidates(target domain.Profile, candidates []domain.Profile) []domain.Profile {
 	result := []domain.Profile{}
 	targetCity := normalize(target.City)
@@ -17,35 +46,21 @@ func MatchCandidates(target domain.Profile, candidates []domain.Profile) []domai
 	}
 
 	type scored struct {
-		profile       domain.Profile
-		shared, union int
+		profile domain.Profile
+		score   CandidateScore
 	}
 	found := make([]scored, 0, len(candidates))
 	for _, c := range candidates {
 		if c.UserID == target.UserID || !c.Available || normalize(c.City) != targetCity {
 			continue
 		}
-		other := interestSet(c.Interests)
-		shared := 0
-		for interest := range other {
-			if _, ok := targetInterests[interest]; ok {
-				shared++
-			}
+		score := ScoreCandidate(int64(c.UserID), targetInterests, interestSet(c.Interests))
+		if score.Shared > 0 {
+			found = append(found, scored{profile: c, score: score})
 		}
-		if shared == 0 {
-			continue
-		}
-		found = append(found, scored{profile: c, shared: shared, union: len(targetInterests) + len(other) - shared})
 	}
 	sort.Slice(found, func(i, j int) bool {
-		a, b := found[i], found[j]
-		if a.shared != b.shared {
-			return a.shared > b.shared
-		}
-		if a.shared*b.union != b.shared*a.union {
-			return a.shared*b.union > b.shared*a.union
-		}
-		return a.profile.UserID < b.profile.UserID
+		return found[i].score.Before(found[j].score)
 	})
 	for _, f := range found {
 		p := f.profile

@@ -63,21 +63,20 @@ func (f *reactFixture) GetProfile(ctx context.Context, id int) (domain.Profile, 
 	return p, nil
 }
 
-func (f *reactFixture) Load(_ context.Context, pair interaction.Pair) (interaction.State, bool, error) {
+func (f *reactFixture) Update(_ context.Context, pair interaction.Pair, apply func(interaction.State) (interaction.State, bool, error)) (interaction.State, error) {
 	if err := f.record("load"); err != nil {
-		return interaction.State{}, false, err
+		return interaction.State{}, err
 	}
-	state, found := f.states[pair]
-	return state, found, nil
-}
-
-func (f *reactFixture) Save(_ context.Context, state interaction.State) error {
+	state, changed, err := apply(f.states[pair])
+	if err != nil || !changed {
+		return state, err
+	}
 	f.saves++
 	if err := f.record("save"); err != nil {
-		return err
+		return interaction.State{}, err
 	}
-	f.states[state.Pair] = state
-	return nil
+	f.states[pair] = state
+	return state, nil
 }
 
 func TestReactLikes(t *testing.T) {
@@ -245,6 +244,22 @@ func TestReactWithMemoryRepositoryMissingUser(t *testing.T) {
 	}
 }
 
+// Fail after applying the command but before the real store can commit it.
+type failingUpdate struct {
+	store *memory.PairStore
+	err   error
+}
+
+func (f failingUpdate) Update(ctx context.Context, pair interaction.Pair, apply func(interaction.State) (interaction.State, bool, error)) (interaction.State, error) {
+	return f.store.Update(ctx, pair, func(state interaction.State) (interaction.State, bool, error) {
+		next, changed, err := apply(state)
+		if err == nil && changed {
+			return interaction.State{}, false, f.err
+		}
+		return next, changed, err
+	})
+}
+
 func TestReactWithRealMemoryAfterSaveFailure(t *testing.T) {
 	ctx := context.Background()
 
@@ -260,17 +275,14 @@ func TestReactWithRealMemoryAfterSaveFailure(t *testing.T) {
 		{UserID: 2, Available: true},
 	})
 
-	store := interaction.NewMemory()
+	store := memory.NewPairStore()
 	pair, err := interaction.NewPair(1, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	saveErr := errors.New("save failed")
-	failingStore := interaction.FailingSave{
-		Memory: store,
-		Err:    saveErr,
-	}
+	failingStore := failingUpdate{store: store, err: saveErr}
 
 	failingService := NewReactService(users, profiles, failingStore)
 

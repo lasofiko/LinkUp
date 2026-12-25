@@ -15,7 +15,7 @@ func TestUnlikeHTTP(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.Handle("PUT /v1/me/likes/{targetID}", LikeHandler(usecase.NewReactService(f, f, f)))
 	mux.Handle("DELETE /v1/me/likes/{targetID}", UnlikeHandler(usecase.NewUnlikeService(f, f)))
-	mux.Handle("PUT /v1/me/blocks/{targetID}", BlockHandler(usecase.NewBlockService(f, &httpBlockStore{f: f})))
+	mux.Handle("PUT /v1/me/blocks/{targetID}", BlockHandler(usecase.NewBlockService(f, f)))
 
 	call := func(method, path, user string) (int, PairResponse) {
 		t.Helper()

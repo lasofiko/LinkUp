@@ -2,16 +2,13 @@ package memory
 
 import (
 	"context"
-	"errors"
 	"sync"
 
 	"github.com/lasofiko/LinkUp/internal/interaction"
 )
 
-var errStateWithoutPair = errors.New("state has no pair")
-
-// PairStore is the single shared store for ReactService, PairDiscoveryService
-// and pair reads. Do not use the legacy Likes and Matches as a second truth.
+// PairStore serializes commands by canonical pair while allowing
+// requests for unrelated pairs to proceed independently.
 type PairStore struct {
 	mu     sync.RWMutex
 	states map[interaction.Pair]interaction.State
@@ -37,20 +34,6 @@ func (s *PairStore) Load(ctx context.Context, pair interaction.Pair) (interactio
 	return state, found, nil
 }
 
-func (s *PairStore) Save(ctx context.Context, state interaction.State) error {
-	if state.Pair == (interaction.Pair{}) {
-		return errStateWithoutPair
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	_, err := s.Update(context.Background(), state.Pair, func(previous interaction.State) (interaction.State, bool, error) {
-		return state, previous != state, nil
-	})
-	return err
-}
-
 func (s *PairStore) Update(
 	ctx context.Context,
 	pair interaction.Pair,
@@ -72,11 +55,8 @@ func (s *PairStore) Update(
 	}
 
 	s.mu.RLock()
-	state, found := s.states[pair]
+	state := s.states[pair]
 	s.mu.RUnlock()
-	if !found {
-		state = interaction.State{}
-	}
 
 	next, changed, err := apply(state)
 	if err != nil {

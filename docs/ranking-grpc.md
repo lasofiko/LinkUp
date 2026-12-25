@@ -21,9 +21,10 @@ Commit regenerated bindings whenever the `.proto` contract changes.
 2. Jaccard coefficient = |intersection| / |union|, descending.
 3. User ID, ascending.
 
-Interests are compared after trimming spaces and Unicode case folding
-(via Go's `strings.ToLower`); duplicates do not inflate scores. The server
-compares the rational coefficients using cross-multiplication, not floats.
+Both paths trim whitespace and lowercase interests with `strings.ToLower`.
+Duplicate interests count once during discovery. The RPC server rejects
+duplicate input features. Both paths use `matching.ScoreCandidate` and
+`CandidateScore.Before` to compare Jaccard fractions by cross-multiplication.
 
 Example: target `{Go, Music}`, candidate **2** `{Go, Chess}` and candidate
 **3** `{Go}`. Both share one interest, but candidate 3's Jaccard is `1/2`
@@ -74,8 +75,8 @@ Test with `go test ./internal/ranking ./internal/matching ./cmd/linkup -count=1 
 then `make accept-mvp` with a running test PostgreSQL. The gRPC tests include
 hold/release barriers, invalid ID permutations, server validation, deadline,
 parent cancellation, refusal, and recovery on the same TCP address.
-Cross-package shutdown tests can reuse `internal/ranking/testutil.NewHeldRanking()`:
-wait for `Accepted` to close, then call `Unblock()` to release the held RPC.
+Shutdown tests use `internal/ranking/testutil.NewHeldRanking()`. They
+wait for `Accepted` to close and call `Unblock()` to release the held RPC.
 
 Course alignment: lecture 05 slides 23–28; lab 05 slides 13–17;
 lecture 06 slides 4, 7, 9–12; lab 06 slides 13–15.

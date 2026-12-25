@@ -6,7 +6,6 @@ import (
 	"log"
 
 	"github.com/lasofiko/LinkUp/internal/domain"
-	"github.com/lasofiko/LinkUp/internal/interaction"
 	"github.com/lasofiko/LinkUp/internal/matching"
 	"github.com/lasofiko/LinkUp/internal/repository/memory"
 	"github.com/lasofiko/LinkUp/internal/usecase"
@@ -15,7 +14,7 @@ import (
 func main() {
 	ctx := context.Background()
 
-	store := interaction.NewMemory()
+	store := memory.NewPairStore()
 
 	userRepo := memory.NewUserRepository()
 	for i := 1; i <= 6; i++ {

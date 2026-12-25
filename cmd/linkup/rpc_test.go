@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 	"time"
 
@@ -16,10 +15,9 @@ import (
 	"github.com/lasofiko/LinkUp/internal/domain"
 	"github.com/lasofiko/LinkUp/internal/handler"
 	"github.com/lasofiko/LinkUp/internal/profilemock"
-	"github.com/lasofiko/LinkUp/internal/ranking"
 	pb "github.com/lasofiko/LinkUp/internal/ranking/pb"
+	"github.com/lasofiko/LinkUp/internal/ranking/testutil"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/status"
 )
 
 func startRPC(t *testing.T, address string, service pb.RankingServer) net.Listener {
@@ -53,22 +51,6 @@ func testConfig(t *testing.T) config.Config {
 	return cfg
 }
 
-type heldRanking struct {
-	ranking.Service
-	entered chan struct{}
-	release chan struct{}
-}
-
-func (s *heldRanking) Rank(ctx context.Context, req *pb.RankRequest) (*pb.RankResponse, error) {
-	close(s.entered)
-	select {
-	case <-s.release:
-		return s.Service.Rank(ctx, req)
-	case <-ctx.Done():
-		return nil, status.FromContextError(ctx.Err()).Err()
-	}
-}
-
 func waitChannel(t *testing.T, ch <-chan struct{}, name string) {
 	t.Helper()
 	select {
@@ -87,10 +69,8 @@ func TestRPCShutdown(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			profile := httptest.NewServer(profilemock.NewHandler())
 			defer profile.Close()
-			rank := &heldRanking{entered: make(chan struct{}), release: make(chan struct{})}
-			var once sync.Once
-			release := func() { once.Do(func() { close(rank.release) }) }
-			defer release()
+			rank := testutil.NewHeldRanking()
+			defer rank.Unblock()
 			listener := startRPC(t, "127.0.0.1:0", rank)
 			cfg := testConfig(t)
 			cfg.ProfileBaseURL = profile.URL
@@ -145,7 +125,7 @@ func TestRPCShutdown(t *testing.T) {
 				_ = resp.Body.Close()
 				response <- result{status: resp.StatusCode}
 			}()
-			waitChannel(t, rank.entered, "active ranking RPC")
+			waitChannel(t, rank.Accepted, "active ranking RPC")
 			budget := 2 * time.Second
 			if forced {
 				budget = 40 * time.Millisecond
@@ -162,7 +142,7 @@ func TestRPCShutdown(t *testing.T) {
 				time.Sleep(time.Millisecond)
 			}
 			if !forced {
-				release()
+				rank.Unblock()
 			}
 			select {
 			case err := <-stopped:

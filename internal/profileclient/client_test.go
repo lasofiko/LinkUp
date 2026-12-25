@@ -315,23 +315,14 @@ type testPairStore struct {
 	saves int
 }
 
-func (s *testPairStore) Load(
-	_ context.Context,
-	pair interaction.Pair,
-) (interaction.State, bool, error) {
-	if !s.found || s.state.Pair != pair {
-		return interaction.State{}, false, nil
+func (s *testPairStore) Update(_ context.Context, _ interaction.Pair, apply func(interaction.State) (interaction.State, bool, error)) (interaction.State, error) {
+	next, changed, err := apply(s.state)
+	if err == nil && changed {
+		s.state = next
+		s.found = true
+		s.saves++
 	}
-
-	return s.state, true, nil
-}
-
-func (s *testPairStore) Save(_ context.Context, state interaction.State) error {
-	s.state = state
-	s.found = true
-	s.saves++
-
-	return nil
+	return next, err
 }
 
 func setMockMode(

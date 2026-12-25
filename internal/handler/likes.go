@@ -121,6 +121,20 @@ func writeHandlerError(w http.ResponseWriter, err error) {
 
 // LikeHandler applies a directed like through ReactService and returns its pair state.
 func LikeHandler(reactions Reactions) http.Handler {
+	return pairCommand(reactions.React)
+}
+
+// UnlikeHandler removes only the caller's reaction, including after a block.
+func UnlikeHandler(unlikes Unlikes) http.Handler {
+	return pairCommand(unlikes.Unlike)
+}
+
+// BlockHandler blocks both directions without removing existing reactions.
+func BlockHandler(blocks Blocks) http.Handler {
+	return pairCommand(blocks.Block)
+}
+
+func pairCommand(run func(context.Context, int, int) (interaction.State, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		userID, targetID, ok := requestIDs(r)
 		if !ok || !emptyBody(r) {
@@ -131,7 +145,7 @@ func LikeHandler(reactions Reactions) http.Handler {
 			writeHandlerError(w, interaction.ErrSameUser)
 			return
 		}
-		state, err := reactions.React(r.Context(), userID, targetID)
+		state, err := run(r.Context(), userID, targetID)
 		if err != nil {
 			writeHandlerError(w, err)
 			return

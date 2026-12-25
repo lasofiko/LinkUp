@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
@@ -9,6 +10,14 @@ import (
 	"github.com/lasofiko/LinkUp/internal/interaction"
 	"github.com/lasofiko/LinkUp/internal/usecase"
 )
+
+// Save seeds a complete state in tests through the same guarded Update as commands.
+func (s *PairStore) Save(ctx context.Context, state interaction.State) error {
+	_, err := s.Update(ctx, state.Pair, func(previous interaction.State) (interaction.State, bool, error) {
+		return state, previous != state, nil
+	})
+	return err
+}
 
 func TestPairStoreLoadSave(t *testing.T) {
 	store := NewPairStore()
@@ -157,5 +166,33 @@ func TestReactServiceConcurrentLikesThroughPairStore(t *testing.T) {
 	}
 	if !state.IsMutual() {
 		t.Fatalf("expected mutual pair after concurrent reactions, got %#v", state)
+	}
+}
+
+func TestPairStoreIsolationAndFailedUpdate(t *testing.T) {
+	ctx := context.Background()
+	store := NewPairStore()
+	a, _ := interaction.NewPair(1, 2)
+	reversed, _ := interaction.NewPair(2, 1)
+	b, _ := interaction.NewPair(1, 3)
+	first := interaction.State{Pair: a, FirstLikesSecond: true}
+	second := interaction.State{Pair: b, SecondLikesFirst: true}
+	for _, state := range []interaction.State{first, second} {
+		if err := store.Save(ctx, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failure := errors.New("transition failed")
+	_, err := store.Update(ctx, reversed, func(current interaction.State) (interaction.State, bool, error) {
+		current.SecondLikesFirst = true
+		return current, true, failure
+	})
+	if !errors.Is(err, failure) {
+		t.Fatalf("Update: %v", err)
+	}
+	for _, want := range []interaction.State{first, second} {
+		if got, found, err := store.Load(ctx, want.Pair); err != nil || !found || got != want {
+			t.Fatalf("after failed update: got %+v, found=%v, err=%v, want %+v", got, found, err, want)
+		}
 	}
 }

@@ -128,7 +128,9 @@ func TestPGBlockAfterMutualityAndRepeat(t *testing.T) {
 	}
 	// A stale low-level save must not bypass the committed block either.
 	stale := interaction.State{Pair: f.pair, FirstLikesSecond: true, SecondLikesFirst: true}
-	if err := f.store.Save(ctx, stale); !errors.Is(err, usecase.ErrPairBlocked) {
+	if _, err := f.store.Update(ctx, f.pair, func(interaction.State) (interaction.State, bool, error) {
+		return stale, true, nil
+	}); !errors.Is(err, usecase.ErrPairBlocked) {
 		t.Fatalf("stale save: %v", err)
 	}
 	assertPGBlocked(t, f, true, true, true)

@@ -67,13 +67,21 @@ func (f *httpReactFixture) Load(_ context.Context, pair interaction.Pair) (inter
 	return state, ok, nil
 }
 
-func (f *httpReactFixture) Save(_ context.Context, state interaction.State) error {
+func (f *httpReactFixture) Update(ctx context.Context, pair interaction.Pair, apply func(interaction.State) (interaction.State, bool, error)) (interaction.State, error) {
+	state, _, err := f.Load(ctx, pair)
+	if err != nil {
+		return interaction.State{}, err
+	}
+	next, changed, err := apply(state)
+	if err != nil || !changed {
+		return next, err
+	}
 	if f.saveErr != nil {
-		return f.saveErr
+		return interaction.State{}, f.saveErr
 	}
 	f.saves++
-	f.states[state.Pair] = state
-	return nil
+	f.states[pair] = next
+	return next, nil
 }
 
 func testPairMux(f *httpReactFixture) http.Handler {

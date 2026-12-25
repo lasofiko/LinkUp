@@ -23,7 +23,7 @@ func newReactDiscoveryFixture(t *testing.T) (*ReactService, *PairDiscoveryServic
 		{UserID: 2, City: "Moscow", Available: true, Interests: []domain.Interest{"Go", "Books"}},
 	}
 	repo := memory.NewProfiles(profiles)
-	store := pairStoreFixture{}
+	store := memory.NewPairStore()
 	return NewReactService(users, repo, store),
 		NewPairDiscoveryService(matching.NewDiscoveryService(repo), store), profiles
 }
