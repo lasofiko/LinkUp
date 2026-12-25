@@ -25,6 +25,8 @@ var allEnvKeys = []string{
 	"LINKUP_ACTIVE_REQUESTS",
 	"LINKUP_QUEUED_REQUESTS",
 	"LINKUP_RANKING_ADDR",
+	"LINKUP_RECOMMENDATIONS_MODE",
+	"LINKUP_RECOMMENDATIONS_WORKERS",
 }
 
 func clearEnv(t *testing.T) {
@@ -70,6 +72,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.ActiveRequests != 4 || cfg.QueuedRequests != 8 || cfg.RankingAddress != "127.0.0.1:8082" {
 		t.Errorf("admission defaults: %+v", cfg)
 	}
+	if cfg.RecommendationMode != "batch" || cfg.RecommendationWorkers != 4 {
+		t.Errorf("recommendation defaults: mode=%q workers=%d", cfg.RecommendationMode, cfg.RecommendationWorkers)
+	}
 }
 
 func TestLoadFromEnv(t *testing.T) {
@@ -89,6 +94,8 @@ func TestLoadFromEnv(t *testing.T) {
 	t.Setenv("LINKUP_ACTIVE_REQUESTS", "1")
 	t.Setenv("LINKUP_QUEUED_REQUESTS", "0")
 	t.Setenv("LINKUP_RANKING_ADDR", "local")
+	t.Setenv("LINKUP_RECOMMENDATIONS_MODE", "workers")
+	t.Setenv("LINKUP_RECOMMENDATIONS_WORKERS", "8")
 
 	cfg, err := Load()
 	if err != nil {
@@ -117,6 +124,9 @@ func TestLoadFromEnv(t *testing.T) {
 	if cfg.ActiveRequests != 1 || cfg.QueuedRequests != 0 || cfg.RankingAddress != "local" {
 		t.Errorf("admission config: %+v", cfg)
 	}
+	if cfg.RecommendationMode != "workers" || cfg.RecommendationWorkers != 8 {
+		t.Errorf("recommendation config: mode=%q workers=%d", cfg.RecommendationMode, cfg.RecommendationWorkers)
+	}
 }
 
 func TestLoadRejectsInvalidValues(t *testing.T) {
@@ -139,6 +149,9 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{"zero active", "LINKUP_ACTIVE_REQUESTS", "0"},
 		{"negative queue", "LINKUP_QUEUED_REQUESTS", "-1"},
 		{"base URL without host", "PROFILE_BASE_URL", "http://"},
+		{"unknown recommendation mode", "LINKUP_RECOMMENDATIONS_MODE", "parallel"},
+		{"zero recommendation workers", "LINKUP_RECOMMENDATIONS_WORKERS", "0"},
+		{"too many recommendation workers", "LINKUP_RECOMMENDATIONS_WORKERS", "65"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			clearEnv(t)
