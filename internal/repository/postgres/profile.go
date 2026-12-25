@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/lasofiko/LinkUp/internal/domain"
 )
@@ -96,11 +97,15 @@ func (r *ProfileRepository) Ping(ctx context.Context) error {
 }
 
 func (r *ProfileRepository) ListProfiles(ctx context.Context) ([]domain.Profile, error) {
-	rows, err := r.db.QueryContext(ctx, `
+	return r.queryProfilesWithInterests(ctx, `
 		SELECT p.user_id, p.city, p.available, p.version, i.interest
 		FROM profiles p
 		LEFT JOIN profile_interests i ON i.user_id = p.user_id
 		ORDER BY p.user_id, i.position`)
+}
+
+func (r *ProfileRepository) queryProfilesWithInterests(ctx context.Context, query string, args ...any) ([]domain.Profile, error) {
+	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -126,6 +131,53 @@ func (r *ProfileRepository) ListProfiles(ctx context.Context) ([]domain.Profile,
 		return nil, err
 	}
 	return profiles, nil
+}
+
+func (r *ProfileRepository) ListProfileIDs(ctx context.Context, limit int) ([]int, error) {
+	if limit < 1 {
+		return nil, fmt.Errorf("profile window limit must be positive: %d", limit)
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT user_id FROM profiles ORDER BY user_id LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	ids := make([]int, 0)
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+func (r *ProfileRepository) ListProfilesByIDs(ctx context.Context, ids []int) ([]domain.Profile, error) {
+	if len(ids) == 0 {
+		return []domain.Profile{}, nil
+	}
+	if len(ids) > 100 {
+		return nil, fmt.Errorf("profile batch size %d exceeds 100", len(ids))
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = fmt.Sprintf("$%d", i+1)
+		args[i] = int64(id)
+	}
+	query := fmt.Sprintf(`
+		SELECT p.user_id, p.city, p.available, p.version, i.interest
+		FROM profiles p
+		LEFT JOIN profile_interests i ON i.user_id = p.user_id
+		WHERE p.user_id IN (%s)
+		ORDER BY p.user_id, i.position`, strings.Join(placeholders, ", "))
+	return r.queryProfilesWithInterests(ctx, query, args...)
 }
 
 func (r *ProfileRepository) UpdateProfile(

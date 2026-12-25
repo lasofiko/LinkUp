@@ -232,6 +232,7 @@ Profile API и ranking запускаются отдельно, как указ�
 | `PUT` | `/v1/me/blocks/{targetID}` | Заблокировать пару без удаления старых реакций |
 | `GET` | `/v1/me/pairs/{targetID}` | Прочитать состояние пары |
 | `GET` | `/v1/me/discovery` | Discovery с фильтром и пагинацией |
+| `GET` | `/v1/me/recommendations` | Рекомендации: окно до 100 профилей, ranking и пагинация |
 | `GET` | `/v1/profiles/{userID}` | Прочитать профиль и версию |
 | `PUT` | `/v1/profiles/{userID}` | Обновить собственный профиль с expected_version |
 | `GET` | `/livez` | Процесс жив; без идентичности и лимитера |
@@ -300,6 +301,84 @@ PowerShell отображает JSON-ответ как объект.
 {"code":"invalid_request","message":"invalid request"}
 ```
 
+## Рекомендации
+
+`GET /v1/me/recommendations?limit=20&offset=0` возвращает те же поля, что и
+discovery: `items`, `limit`, `offset`, `fallback`. Допустимы только `limit`
+(1..100, по умолчанию 20) и `offset` (≥ 0); неизвестные и повторные параметры
+дают `400 invalid_request`.
+
+Порядок обработки:
+
+1. Берётся окно до 100 профилей по ID (`ORDER BY user_id LIMIT 100`).
+2. Признаки читаются одним из режимов `LINKUP_RECOMMENDATIONS_MODE`:
+   `batch` (по умолчанию — один SQL-запрос по окну с интересами),
+   `sequential` (поштучные чтения профилей) или `workers` (пул из
+   `LINKUP_RECOMMENDATIONS_WORKERS` воркеров, по умолчанию 4, диапазон 1..64).
+3. До ranking исключаются сам пользователь, недоступные профили, заблокированные
+   и уже лайкнутые пары 
+4. Признаки считаются по уникальным нормализованным интересам: повтор интереса
+   не увеличивает их вес.
+5. При ошибке ranking используется локальный порядок `matching.MatchCandidates`
+   с `fallback: true` только если включён `LINKUP_RANKING_FALLBACK`; отмена
+   контекста, ошибка чтения профилей или ошибка фильтрации не превращаются в
+   успешный fallback. В режиме `LINKUP_RANKING_ADDR=local` fallback равен `true`.
+
+### Две альтернативы получения признаков
+
+- **Batch** — один SQL-запрос на всё окно профилей с интересами; выбран по
+  умолчанию. Самая дешёвая по числу round-trip операций.
+- **Поштучные чтения с пулом workers** — последовательный режим (`W=1`) как
+  базовая линия и `workers` с `W≥2`. Имеет смысл, когда признаки нельзя
+  получить одной выборкой (например, они приходят из отдельного Profile API).
+  При `W` больше `DB_MAX_IDLE_CONNS` (по умолчанию 5) пул пересоздаёт
+  соединения, поэтому `W=8` проигрывает `W=4`; выбирать `W` нужно не больше
+  idle-пула.
+
+Условие пересмотра выбора: переизмерить benchmark и нагрузочный замер и
+пересмотреть режим, если batch-выборка стала недоступна или деградировала
+(другой источник признаков, рост объёма/плана запроса), либо изменились
+настройки пула (`DB_MAX_IDLE_CONNS` ≥ W, `DB_MAX_OPEN_CONNS`) или бюджет
+`LINKUP_COMMAND_TIMEOUT`. Иначе остаётся batch.
+
+### Замеры рекомендаций
+
+Модель-стенд: локальная PostgreSQL 18.7 (Windows, AMD Ryzen 7 2700, Go 1.27.1),
+101 профиль, ranking RPC на реальном TCP-сокете, один запрос отдаёт 20 items.
+Сначала `TestRecommendationsLoad` сверяет, что все режимы и оба числа клиентов
+возвращают одинаковый результат, затем печатает метрики. Бюджет — 800 мс,
+повторы не выполняются ни клиентом, ни backend (`retries=0`). «Пик активной
+работы» — максимальное число одновременно активных SQL-запросов приложения
+(`pg_stat_activity`, выборка каждые 2 мс, без служебного probe-соединения).
+Медиана трёх прогонов:
+
+| Режим | W | Клиентов | Запросов | p50, мс | p95, мс | max, мс | Throughput, req/s | Отказы | Повторы | Пик SQL | Нарушений бюджета |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| sequential | 1 | 1 | 50 | 46.1 | 61.0 | 66.0 | 20.4 | 0 | 0 | 2 | 0 |
+| sequential | 1 | 4 | 120 | 58.3 | 66.4 | 125.2 | 65.8 | 0 | 0 | 4 | 0 |
+| workers | 4 | 1 | 50 | 15.4 | 18.1 | 19.8 | 63.3 | 0 | 0 | 4 | 0 |
+| workers | 4 | 4 | 120 | 34.8 | 45.0 | 98.6 | 108.7 | 0 | 0 | 6 | 0 |
+| workers | 8 | 1 | 50 | 54.9 | 157.0 | 162.1 | 11.2 | 0 | 0 | 4 | 0 |
+| workers | 8 | 4 | 120 | 37.3 | 78.1 | 177.0 | 90.7 | 0 | 0 | 6 | 0 |
+
+Репозиторный benchmark без HTTP/ranking (окно 100 профилей, медиана трёх
+запусков): sequential `42.6 мс/оп`, workers W=4 `14.6 мс/оп`, workers W=8
+`70.1 мс/оп`, batch `0.87 мс/оп` (≈308, 425, 707 и 72 КБ памяти на операцию
+соответственно). Batch остаётся выбранным режимом: он дешевле и по latency,
+и по памяти; W=8 проигрывает из-за пересоздания соединений при idle-пуле 5.
+
+```sh
+# Репозиторный benchmark (нужна тестовая PostgreSQL)
+LINKUP_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/linkup_test?sslmode=disable' \
+  go test ./internal/repository/postgres -run '^$' \
+  -bench BenchmarkRecommendationFeatureReads -benchmem -count=3
+
+# HTTP-замер sequential/W=4/W=8 при 1 и 4 клиентах
+LINKUP_MEASURE_RECOMMENDATIONS=1 \
+LINKUP_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:5432/linkup_test?sslmode=disable' \
+  go test ./cmd/linkup -run TestRecommendationsLoad -count=1 -v
+```
+
 ## Режимы Profile API
 
 Mock предоставляет `GET /v1/profiles/{userID}`. В режиме `ok` существуют
@@ -349,6 +428,8 @@ ID профиля, неизвестные поля и отсутствие ли�
 | `LINKUP_ACTIVE_REQUESTS` | `4` | Максимум активных бизнес-запросов |
 | `LINKUP_QUEUED_REQUESTS` | `8` | Максимум ожидающих запросов |
 | `LINKUP_RANKING_ADDR` | `127.0.0.1:8082` | Адрес ranking RPC (`local` — прежний режим) |
+| `LINKUP_RECOMMENDATIONS_MODE` | `batch` | Получение признаков рекомендаций: `batch`, `sequential` или `workers` |
+| `LINKUP_RECOMMENDATIONS_WORKERS` | `4` | Число workers для режима `workers` (1..64) |
 | `LINKUP_READ_HEADER_TIMEOUT` | `2s` | Таймаут чтения заголовков |
 | `LINKUP_READ_TIMEOUT` | `5s` | Таймаут чтения запроса |
 | `LINKUP_WRITE_TIMEOUT` | `5s` | Таймаут записи ответа |

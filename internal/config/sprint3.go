@@ -33,6 +33,9 @@ type Config struct {
 	DBStartTimeout    time.Duration
 	ReadinessInterval time.Duration
 	ReadinessTTL      time.Duration
+
+	RecommendationMode    string
+	RecommendationWorkers int
 }
 
 func Load() (Config, error) {
@@ -83,6 +86,19 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	recommendationMode := strings.ToLower(strings.TrimSpace(envString("LINKUP_RECOMMENDATIONS_MODE", "batch")))
+	switch recommendationMode {
+	case "batch", "sequential", "workers":
+	default:
+		return Config{}, fmt.Errorf("LINKUP_RECOMMENDATIONS_MODE: want batch, sequential or workers, got %q", recommendationMode)
+	}
+	recommendationWorkers, err := envInt("LINKUP_RECOMMENDATIONS_WORKERS", 4)
+	if err != nil {
+		return Config{}, err
+	}
+	if recommendationWorkers > 64 {
+		return Config{}, fmt.Errorf("LINKUP_RECOMMENDATIONS_WORKERS: value must be at most 64, got %d", recommendationWorkers)
+	}
 	dbStartTimeout, err := envDuration("LINKUP_DB_START_TIMEOUT", 15*time.Second)
 	if err != nil {
 		return Config{}, err
@@ -115,6 +131,9 @@ func Load() (Config, error) {
 		DBStartTimeout:    dbStartTimeout,
 		ReadinessInterval: readinessInterval,
 		ReadinessTTL:      readinessTTL,
+
+		RecommendationMode:    recommendationMode,
+		RecommendationWorkers: recommendationWorkers,
 	}, nil
 }
 
