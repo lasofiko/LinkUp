@@ -232,6 +232,70 @@ func TestPGUnlikeBlockedPair(t *testing.T) {
 	}
 }
 
+func TestPGLikeRollbackPreservesCounterReaction(t *testing.T) {
+	f := newPGFixture(t, 1, 2)
+	ctx := context.Background()
+
+	counter := f.mustReact(t, 2, 1)
+	if !counter.HasLike(2, 1) || counter.IsMutual() || counter.MatchID != 0 || counter.MatchActive {
+		t.Fatalf("counter like state: %+v", counter)
+	}
+
+	if _, err := f.db.ExecContext(ctx, `
+		CREATE OR REPLACE FUNCTION fail_like_match_insert() RETURNS trigger AS $$
+		BEGIN
+			RAISE EXCEPTION 'injected failure: match insert failed';
+		END $$ LANGUAGE plpgsql`); err != nil {
+		t.Fatalf("create trigger function: %v", err)
+	}
+	if _, err := f.db.ExecContext(ctx, `
+		CREATE TRIGGER trg_fail_like_match_insert
+		BEFORE INSERT ON matches
+		FOR EACH ROW EXECUTE FUNCTION fail_like_match_insert()`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = f.db.ExecContext(context.Background(),
+			"DROP TRIGGER IF EXISTS trg_fail_like_match_insert ON matches")
+		_, _ = f.db.ExecContext(context.Background(),
+			"DROP FUNCTION IF EXISTS fail_like_match_insert()")
+	})
+
+	if _, err := f.react.React(ctx, 1, 2); err == nil {
+		t.Fatal("expected injected failure, got nil")
+	}
+
+	got := f.mustLoad(t)
+	want := interaction.State{Pair: f.pair, SecondLikesFirst: true}
+	if got != want {
+		t.Fatalf("rollback failed: got %+v, want %+v", got, want)
+	}
+
+	var reactionCount, forwardCount, matchCount int
+	if err := f.db.QueryRowContext(ctx, `
+		SELECT COUNT(*),
+		       COUNT(*) FILTER (WHERE from_user_id = 1 AND to_user_id = 2)
+		FROM reactions
+		WHERE first_user_id = $1 AND second_user_id = $2`,
+		int64(f.pair.FirstUserID), int64(f.pair.SecondUserID)).Scan(&reactionCount, &forwardCount); err != nil {
+		t.Fatalf("count reactions: %v", err)
+	}
+	if reactionCount != 1 || forwardCount != 0 {
+		t.Fatalf("reactions after rollback: total=%d forward=%d, want 1 and 0", reactionCount, forwardCount)
+	}
+	if err := f.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM matches WHERE first_user_id = $1 AND second_user_id = $2`,
+		int64(f.pair.FirstUserID), int64(f.pair.SecondUserID)).Scan(&matchCount); err != nil {
+		t.Fatalf("count matches: %v", err)
+	}
+	if matchCount != 0 {
+		t.Fatalf("match rows after rollback = %d, want 0", matchCount)
+	}
+	if active, found, err := f.store.MatchStatus(ctx, f.pair); err != nil || found || active {
+		t.Fatalf("match status after rollback: active=%v found=%v err=%v", active, found, err)
+	}
+}
+
 // Ошибка после удаления реакции, но до изменения match: транзакция обязана
 // откатиться полностью. Сбой инжектируется триггером, падающим на UPDATE matches.
 func TestPGUnlikeRollbackOnMatchUpdateFailure(t *testing.T) {
